@@ -41,10 +41,12 @@ declare const __NUXT_SENTRY_RELEASE__: string | undefined
 // oxlint-enable no-underscore-dangle
 
 /* Синтетический стек console-события (captureConsoleIntegration → new Error()) должен доставать
- * до вызывающего logger.warn/error. Дефолт Bun/V8 — 10 кадров, а обвязка captureConsole +
- * withSourceScope + sink занимает ровно 10, когда @sentry/core идёт внешним пакетом: у всех
- * logger.error приложения был одинаковый стек из одной обвязки, и Sentry сливал их в один issue
- * (ai.pushka.biz AI-PUSHKA-BIZ-5J). 50 кадров — с запасом на async_hooks и вложенные обёртки. */
+ * до вызывающего console.warn/error. Дефолт Bun/V8 — 10 кадров, а обвязка captureConsole + логгер
+ * занимала ровно 10, когда @sentry/core идёт внешним пакетом: у всех logger.error приложения был
+ * одинаковый стек из одной обвязки, и Sentry сливал их в один issue (ai.pushka.biz AI-PUSHKA-BIZ-5J).
+ * С 0.17.0 логгер модуля снимает свой стек сам (utils/logger-report.ts), кадры логгера в нём срезаны, но стек
+ * остаётся ключом группировки (fingerprint у captureMessage не задан), так что глубина нужна и ему, и чужому
+ * console.warn/error. 50 кадров — с запасом на async_hooks и вложенные обёртки. */
 Error.stackTraceLimit = 50
 
 Sentry.init(

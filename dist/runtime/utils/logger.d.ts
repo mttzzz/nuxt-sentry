@@ -1,3 +1,5 @@
+import { type LoggerReport, type SentryBreadcrumb } from './logger-report.js';
+export type { LoggerReport, SentryBreadcrumb } from './logger-report.js';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 export interface Logger {
     debug: (message: string, ...args: unknown[]) => void;
@@ -5,16 +7,10 @@ export interface Logger {
     warn: (message: string, ...args: unknown[]) => void;
     error: (message: string, ...args: unknown[]) => void;
 }
-export interface SentryBreadcrumb {
-    category: string;
-    message: string;
-    level: 'info' | 'warning';
-    data?: Record<string, unknown>;
-}
 export interface LoggerSink {
     isProduction: boolean;
     output: (level: LogLevel, tag: string, message: string, args: unknown[]) => void;
-    withSourceScope: (tag: string, extra: Record<string, unknown>, write: () => void) => void;
+    capture: (report: LoggerReport) => void;
     addBreadcrumb: (breadcrumb: SentryBreadcrumb) => void;
 }
 export declare function createLoggerWithSink(tag: string, sink: LoggerSink): Logger;

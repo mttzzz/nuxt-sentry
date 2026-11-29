@@ -73,8 +73,10 @@ function isConsoleEvent(event: Event): boolean {
 
 /*
  * Функции, которые никогда не бывают прикладным crash-location'ом:
- *   — sink логгера: console.* зовётся внутри output(), обёрнутого withSourceScope()
- *     из warn()/error()/info()/debug() (см. utils/logger.ts);
+ *   — обвязка console: sink логгера до 0.17.0 (console.* внутри output(), обёрнутого withSourceScope() из
+ *     warn()/error()/info()/debug()) и прикладные обёртки над console с теми же именами (easy2: better-auth-logger —
+ *     sink.withSourceScope + output). Логгер модуля с 0.17.0 console-события не создаёт (utils/logger-report.ts),
+ *     имена остаются ради чужих обёрток;
  *   — безымянные фреймы: arrow-callback внутри Sentry.withScope, обёртки рантайма.
  */
 const NON_APP_FRAME_FUNCTIONS: Record<string, true> = {
@@ -127,8 +129,8 @@ function demoteSinkFrames(frames: StackFrame[] | undefined): void {
  * value + синтетический stacktrace и mechanism.type = auto.core.capture_console. Сервер
  * Sentry (eventtypes/error.py, get_title) при отсутствии metadata.type подставляет
  * metadata.function — имя функции crash-location, а crash-location = верхний in_app-фрейм.
- * Стек снят ВНУТРИ sink'а логгера, поэтому верхний фрейм всегда `output` (utils/logger.ts)
- * — и заголовок был одинаковым во всех проектах org'а.
+ * Стек снят ВНУТРИ обвязки над console — до 0.17.0 это sink логгера, поэтому верхний фрейм всегда `output`
+ * (utils/logger.ts) — и заголовок был одинаковым во всех проектах org'а. Сейчас так выглядят чужие обёртки.
  *
  * Правим три вещи: (1) exception.type = console.<level>; (2) снимаем mechanism.synthetic —
  * captureMessage с syntheticException ставит его, а сервер (eventtypes/error.py, get_metadata)
