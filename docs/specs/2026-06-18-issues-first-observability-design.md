@@ -4,6 +4,7 @@
 **Pkg:** `@mttzzz/nuxt-sentry` (текущая 0.6.0 → target 0.7.0)
 **Драйвер:** kp.modmb.com (эталон-валидация); раскатка на ai/easy2/vincera — отдельные фазы
 **Статус:** дизайн утверждён по двум ключевым решениям, ждёт review спеки → writing-plans
+**Поправка 2026-11-29 (0.17.0):** issue по `warn`/`error` логгера заводит сам логгер, а не `captureConsoleIntegration` по его console-строке. §2, §3.3, §6 и §7 приведены к этому решению, причины и правила — в §9. Остальное (catch-all для чужого console, Logs выключены, noise-фильтры) без изменений.
 
 ---
 
@@ -20,10 +21,10 @@
 
 ## 2. Ключевые решения (утверждены пользователем)
 
-- **Механизм — A: `captureConsoleIntegration` catch-all.** `captureConsoleIntegration({ levels: ['warn', 'error'] })` на client И server. Любой warn/error-console → Issue. Один канал → ноль дублей. `createLogger` упрощается: пишет в console + обогащает Sentry-scope (`source`-тег, extra) → Issue выходит с полным контекстом. Logger **перестаёт** делать explicit `captureException`/`captureMessage` (иначе дубль с captureConsole).
+- **Механизм — A: `captureConsoleIntegration` catch-all.** `captureConsoleIntegration({ levels: ['warn', 'error'] })` на client И server. Любой чужой `console.warn/error` (сырой console, сторонние библиотеки, Vue) → Issue. Логгер модуля с 0.17.0 в этот канал не ходит: `createLogger` сам заводит issue (`captureMessage`/`captureException`), а свою console-строку пишет мимо инструментации SDK (`consoleSandbox`) — дублей нет, ровно одно событие на вызов. До 0.17.0 логгер писал в console внутри `Sentry.withScope`, и issue заводил captureConsole; почему от этого отказались — §9.
 - **Logs — выключены.** `enableLogs: false` на client и server; `consoleLoggingIntegration` и `beforeSendLog` удаляются.
 
-Отвергнуто: B (explicit-only через logger) — теряет сырой console.error / сторонние / Vue-warnings, не выполняет «любые». error-only — противоречит «любые варнинги».
+Отвергнуто: B (explicit-only через logger) — теряет сырой console.error / сторонние / Vue-warnings, не выполняет «любые». error-only — противоречит «любые варнинги». С 0.17.0 явный capture только у самого логгера, а catch-all для остального остаётся — это не вариант B.
 
 ## 3. Архитектура изменений (в модуле `@mttzzz/nuxt-sentry`)
 
@@ -43,18 +44,23 @@
 - Серверный `beforeSend` отсутствует — добавить тот же noise-stack-filter + (для сервера stale-chunk не нужен) — минимально noise-filter если применимо; на сервере браузерных расширений нет, но сторонний шум возможен. Композиция по аналогии.
 - `ignoreErrors` на сервере сейчас не задан — **добавить** `buildIgnoreErrors()` (серверный набор; view-transition/replay не релевантны, но network/манифест — да; вынести релевантное подмножество или переиспользовать общий список — решить в plan).
 
-### 3.3. `src/runtime/utils/logger.ts` + `client-logger.ts` (reshape под catch-all)
+### 3.3. `src/runtime/utils/logger.ts` + `client-logger.ts` + `logger-report.ts` (с 0.17.0 логгер заводит issue сам)
 
-Новая семантика уровней (единая server+client):
+Семантика уровней (единая server+client):
 
 - `debug` → console-only, off в prod (как сейчас).
 - `info` → console + `Sentry.addBreadcrumb({ level: 'info' })` (контекст, НЕ Issue).
-- `warn` → **console.warn внутри `Sentry.withScope`** с `scope.setTag('source', tag)` + `scope.setExtras({...})`. captureConsole ловит этот console.warn в форкнутом scope → **Issue (level=warning)** с `source`-тегом и extra, без утечки тегов в глобальный scope.
-- `error` → то же через `console.error` → **Issue (level=error)**. Если в args есть `Error` — captureConsole возьмёт его stacktrace; иначе синтезирует из call-site.
-- **Удаляется** `sink.captureException`/`sink.captureMessage` — capture теперь неявный через captureConsole. `LoggerSink` reshape'ится (поле `withScope`/`addBreadcrumb` + `output`); тесты обновляются.
-- Когда Sentry disabled (dev/localhost) — `withScope`/captureConsole no-op, logger просто пишет в console (dev-DX сохранён).
+- `warn` / `error` (в prod; в dev — только console) → **одно событие на вызов, которое создаёт сам логгер**:
+  - среди аргументов нет `Error`: `captureMessage(title, { level, tags: { source: tag }, extra: { message, args } })` со стеком места вызова; fingerprint не задаётся;
+  - среди аргументов есть `Error`: `captureException(error, { level, tags: { source: tag }, extra: { logger: '[tag] message', args } })` — настоящий стек и группировка по умолчанию, заголовок — сама ошибка.
+- **title** = `[tag] message`, плюс `: причина`, если она есть. Причина — `message` первого `Error` среди аргументов, иначе поле `error` первого обычного объекта среди аргументов (строка как есть, у `Error`/объекта — их `message`). Берётся первая строка, пробелы схлопнуты, UUID → `<uuid>`, длина до 120 знаков с «…» на конце. Пример: `[jobs] pg-boss: error: server shutting down (Queue: emails.send, Worker: <uuid>)`.
+- **Группировка — по стеку места вызова**, как в 0.16. fingerprint у captureMessage не задаётся: Sentry группирует message-событие по стеку единственного потока (`threads`), который снимает сам логгер (`attachStacktrace: true` в init модуля + синтетическое исключение, `Error.stackTraceLimit` = 50). Причина и текст сообщения живут только в заголовке и extra: интерполированные значения (id, email, `String(err)`) один issue не дробят. Одно сообщение из двух мест вызова — две issue, разные сообщения и причины из одного места — одна. У варианта с `Error` группировка по умолчанию — по стеку ошибки.
+- **Консоль** пишется мимо console-инструментации SDK (`consoleSandbox` из `@sentry/core`) и остаётся побайтово прежней: `[tag]`, сообщение, аргументы. Console-breadcrumb, который SDK завёл бы по этой строке, логгер кладёт сам (та же форма: category `console`, `data.arguments`, сообщение — title): контекст соседних событий и консоль в Session Replay остаются.
+- **Стек** captureMessage — вызывающего: кадры логгера срезает `Error.captureStackTrace` (V8, JavaScriptCore; в Firefox стек целиком — кадры логгера в нём постоянны, а места вызова различаются глубже). Этот стек — ключ группировки. `beforeSend` переносит его в `threads` (`normalizeMessageEvent`).
+- **`LoggerSink`**: `withSourceScope` заменён на `capture(report)` (breadcrumb + событие; отчёт собирает `buildLoggerReport`); `output`, `addBreadcrumb`, `isProduction` прежние. `createLoggerWithSink(tag, sink)`, `Logger` и `ClientLogger` не менялись; приложения (ai, claims, easy2, kp, mailer, pushka-vpn-admin, vincera) `LoggerSink` и `createLoggerWithSink` не используют (проверено 29.11.2026).
+- Когда Sentry выключен (`SENTRY_DISABLED`, dev/localhost, страница из `disabledRoutes`) — логгер пишет только в console, ни события, ни крошки (dev-DX сохранён).
 
-**Инвариант анти-дубля:** ровно ОДИН путь capture — captureConsole. Logger НЕ зовёт `captureException` напрямую. (Проверить в реализации: `withScope` + `captureConsoleIntegration` — что тег реально попадает на event; captureConsole капчит синхронно в текущем scope. Если на практике scope не подхватывается — fallback: logger делает explicit capture, а captureConsole не вешаем на logger-префиксованные сообщения. Дефолт — withScope-путь.)
+**Инвариант анти-дубля:** на один вызов логгера — ровно одно событие. Его создаёт логгер, а captureConsole строки логгера не видит (`consoleSandbox`); он остаётся для чужого console. Инвариант проверяют тесты на настоящем клиенте SDK и фикстура под Bun (§6). Условие — одна копия `@sentry/core` в приложении: `consoleSandbox` другой копии инструментацию не снимет.
 
 ### 3.4. NEW: `src/runtime/utils/noise-stack-filter.ts` (beforeSend по стеку)
 
@@ -92,20 +98,25 @@ Per «single-bump rule» из shared-logger-спеки, но эталон вал
 ## 6. Тесты (в модуле)
 
 - `noise-stack-filter.test.ts` — extension-payload (KP-MODMB-COM-M) → null; app-error со здоровым стеком → pass; mixed (часть extension) → решение по порогу.
-- `logger.test.ts` — обновить под новый sink: warn/error → withScope+console (мок captureConsole-канала через sink), source-тег и extra прокинуты, info → breadcrumb, debug → off в prod, анти-дубль (нет прямого captureException).
-- `client-logger.test.ts` — аналогично.
+- `logger.test.ts` — sink с `capture`: warn/error → один `capture(report)` до `output`, info → breadcrumb, debug → off в prod, в dev Sentry не зовётся; стек отчёта начинается с вызывающего.
+- `logger-report.test.ts` — title (`Error` в args, `{ error: string }`, `{ error: Error }`, без причины; первая строка, маска UUID, предел 120 знаков), группировка по стеку (отчёт без fingerprint; одно сообщение из двух мест — разные стеки; одно место с разными причинами — тот же стек), `captureException` с extra, `captureMessage` с тегом/extra и без fingerprint, крошка, SDK выключен, чужие аргументы (геттеры, Proxy) логгер не роняют.
+- `logger-default-sink.test.ts`, `client-logger.test.ts`, `client-logger-sdk.test.ts` — боевой sink и браузерный логгер: проводка в SDK, строка в console прежняя, captureConsole второго issue не заводит (настоящая инструментация SDK), чужой console по-прежнему становится событием.
+- `server-logger.test.ts` — настоящий Sentry 11 под Bun (фикстура `server-logger.ts`): что реально ушло в конверты — заголовок с причиной, отсутствие fingerprint, стек от вызывающего и вся цепочка вызовов, разные кадры у одного сообщения из двух мест и одинаковые у одного места с разными id, ни одного дубля.
 - Playground smoke: route с `createLogger('demo').warn(...)` + console.error → проверить через мок-transport, что прилетел Issue (не log), с тегом.
 - Существующие тесты (ignore-errors, tunnel, instrument-postgres) — сохранить.
 
 ## 7. Риски и митигации
 
-| Риск                                            | Митигация                                                                                                                                                                                                                                     |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Скачок шума: catch-all warn+error зальёт Issues | kp почти не юзает raw console (всё через logger); noise-stack-filter + message-ignoreErrors; на проде Vue-dev-warnings не эмитятся (prod-build), Sentry на localhost выключен. ai/easy2 — отдельная verify (могут потребовать доп. паттерны). |
-| `withScope` + captureConsole не прокидывает тег | Проверить в реализации; fallback — explicit capture в logger + captureConsole не на logger-сообщениях.                                                                                                                                        |
-| Дубли (logger explicit + captureConsole)        | Один канал: logger НЕ делает explicit capture. Инвариант в тестах.                                                                                                                                                                            |
-| Изменение бьёт по всем 5 проектам на bump       | Phased: kp первым, остальные не бампают до своей verify-сессии. Dist коммитится, проекты пинят версию.                                                                                                                                        |
-| Потеря Logs как канала                          | Осознанное решение пользователя; всё actionable → Issues, контекст → breadcrumbs/replay.                                                                                                                                                      |
+| Риск                                            | Митигация                                                                                                                                                                                                                                                     |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Скачок шума: catch-all warn+error зальёт Issues | kp почти не юзает raw console (всё через logger); noise-stack-filter + message-ignoreErrors; на проде Vue-dev-warnings не эмитятся (prod-build), Sentry на localhost выключен. ai/easy2 — отдельная verify (могут потребовать доп. паттерны).                 |
+| `withScope` + captureConsole не прокидывает тег | Снято в 0.17.0: тег `source` и extra логгер передаёт в `captureContext` своего события, scope не используется.                                                                                                                                                |
+| Дубли (logger explicit + captureConsole)        | Строка логгера идёт мимо инструментации SDK (`consoleSandbox`): captureConsole её не видит. Инвариант проверяют тесты на настоящем клиенте. Условие — одна копия `@sentry/core`.                                                                              |
+| Первый деплой 0.17.0: новая группировка         | Разово: warn/error без `Error` раньше были исключением `console.<level>`, теперь — message-событие со стеком в `threads`: хеш группировки другой, повторяющиеся предупреждения заведут новые issue, старые перестанут получать события и закрываются вручную. |
+| Группировка по стеку места вызова               | Осознанно (§9): одно сообщение из двух мест — две issue. Текстовый fingerprint раздробил бы issue на каждое интерполированное значение (email, cuid, текст ошибки в сообщении), а каждая новая issue — алерт в Telegram.                                      |
+| `ignoreErrors` под старые заголовки             | Сообщение события логгера — `[tag] сообщение[: причина]`, а не `[tag] сообщение аргументы…`: паттерн, ловивший текст из строковых аргументов, перестанет совпадать. При бампе проверить `additionalIgnorePatterns` приложения.                                |
+| Изменение бьёт по всем 5 проектам на bump       | Phased: kp первым, остальные не бампают до своей verify-сессии. Dist коммитится, проекты пинят версию.                                                                                                                                                        |
+| Потеря Logs как канала                          | Осознанное решение пользователя; всё actionable → Issues, контекст → breadcrumbs/replay.                                                                                                                                                                      |
 
 ## 8. Out of scope
 
@@ -113,3 +124,13 @@ Per «single-bump rule» из shared-logger-спеки, но эталон вал
 - Не вводим runtime LOG_LEVEL env (YAGNI, как в shared-logger-спеке).
 - Не мигрируем ai/easy2/vincera в этой спеке — только модуль + валидация kp. Их раскатка — Phase 3.
 - Не меняем server DB/queue/cron-обвязку.
+
+## 9. Поправка 2026-11-29 (0.17.0): issue заводит сам логгер
+
+**Что нашли.** Заголовки событий логгера выглядели как `console.error: [jobs] pg-boss: error [object Object]` (CLAIMS-PUSHKA-BIZ-1B; за 30 дней — семь таких issue: claims, kp, easy2, браузер ai). pg-boss 12 эмитит `error` обычным объектом; kit приложения превращает его в текст и зовёт `logger.error('pg-boss: error', { error: text, suppressed })` — это верно. Дальше логгер писал `console.error('[tag]', message, ...args)`, а issue заводил captureConsole, и у него два свойства: аргументы склеиваются `safeJoin(args, ' ')`, то есть `String()` от объекта даёт `[object Object]`; а если среди аргументов есть `Error`, он зовёт `captureException(error)`, и `[tag] message` пропадает из заголовка. Настоящая причина («server shutting down (Queue: …)») лежала только в Extra Data, а Telegram показывает один заголовок.
+
+**Решение (владелец, 29.11.2026).** `warn`/`error` в prod заводят событие сами (§3.3), captureConsole остаётся для чужого console. Анти-дубль теперь обеспечивает не отсутствие явного capture, как задумывалось в исходных §2/§3.3, а то, что строка логгера идёт мимо инструментации console (`consoleSandbox`). Прежнее условие «logger НЕ зовёт `captureException`» снято: оно отдавало заголовок на откуп captureConsole.
+
+**Группировка (решение 29.11.2026, вариант C).** Сначала рассматривался текстовый fingerprint `[tag] сообщение` (UUID → `<uuid>`, цифры → `#`). Его отвергли: в приложениях (ai, easy2, claims) многие вызовы `warn`/`error` вставляют в сообщение не только числа, но и email, cuid и текст ошибки (`${String(err)}`), и каждое такое значение стало бы отдельной issue, а новая issue — алерт в Telegram. Поэтому fingerprint не задаётся, как не задавался и до 0.17.0: группировка по стеку места вызова, причина — только в заголовке. Условие — стек доходит до вызывающего: `attachStacktrace: true`, синтетическое исключение без кадров логгера, `Error.stackTraceLimit` = 50 (тесты §6).
+
+**Что меняется для потребителей.** Заголовки новых событий — `[tag] message: причина`; у `Error` — тип и сообщение ошибки (`TypeError: boom`), а `[tag] message` лежит в `extra.logger`. Группировка прежняя — по стеку, но у warn/error без `Error` меняется форма события (message со стеком в `threads` вместо исключения `console.<level>`), поэтому первый деплой 0.17.0 разово заводит новые issue по повторяющимся предупреждениям; старые можно закрыть. `LoggerSink.withSourceScope` заменён на `LoggerSink.capture`.

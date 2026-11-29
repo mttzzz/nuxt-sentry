@@ -65,8 +65,9 @@ export default defineNuxtPlugin(async (nuxtApp) => {
   const extraIgnore = additionalIgnorePatterns as (string | RegExp)[]
   const staleChunkFilter = createSentryStaleChunkFilter()
 
-  /* V8 (Chrome/Edge) режет стек на 10 кадрах; обвязка captureConsole + withScope + logger —
-   * почти столько же, и вызывающий console.warn/error в issue не попадает. Firefox/Safari
+  /* V8 (Chrome/Edge) режет стек на 10 кадрах; обвязка captureConsole + логгер — почти столько же, и вызывающий
+   * console.warn/error в issue не попадал. С 0.17.0 логгер модуля снимает свой стек сам (utils/logger-report.ts), и
+   * событие группируется по этому стеку (fingerprint не задан): глубина нужна и ему, и чужому console. Firefox/Safari
    * свойство игнорируют — присваивание безвредно. Подробнее: instrument.server.ts. */
   Error.stackTraceLimit = 50
 

@@ -9,6 +9,7 @@ Nuxt 4 module: shared Sentry boilerplate (server init, client init, Prisma span 
 - **Prisma span normalization** — санитизирует `db.query.text`, дедупит `IN (?,?,?)` → `IN (?)`, `CONCAT(...)` → `CONCAT(?)`.
 - **Nitro `error` hook → Sentry** — форвардит unhandled-ошибки из request-pipeline (`@sentry/bun` сам по себе ловит только process-level).
 - **User context** — `Sentry.setUser` из `event.context.user` (better-auth / nuxt-authorization).
+- **Логгер `createLogger`** (сервер и браузер, ≥ 0.17.0) — `warn`/`error` заводят issue сами: заголовок `[tag] сообщение: причина`, группировка — по стеку места вызова (причина и значения из сообщения в неё не входят), `Error` в аргументах — настоящий `captureException`. Строка в консоль прежняя, но идёт мимо `captureConsoleIntegration`: ровно одно событие на вызов. Раздел «Логгер: что уходит в Sentry».
 - **Корреляция с OpenTelemetry** — интеграция `OtelEventTrace`: событие, пойманное внутри активного OTel-спана ядра (chassis), несёт его `trace_id` и `span_id` (на Sentry 11 без неё — trace браузера или http.server-спана) — раздел «Корреляция trace_id событий ядра со спанами chassis».
 - **Client `Sentry.init`** — browser tracing, Vue, console-logging, ignore-errors (view-transition / stale-chunk / manifest-poll noise), `beforeSend` интеграция со `@mttzzz/nuxt-stale-deploy-guard/sentry`. `beforeSend` дропает события, у которых весь стек не наш: анонимные кадры, `*-extension://`, движковые `[native code]`, кадры на URL самого документа и кадры с источником `undefined` — так WebKit (Chrome iOS) атрибутирует ошибки инжектированных браузером скриптов перевода/автозаполнения; код приложения живёт только в бандлах. Исключение без кадров дропается только по точной сигнатуре такого инжекта (`Error: La`). Session Replay подключается после init динамическим импортом `@sentry/replay` — отдельный чанк с origin приложения, entry легче на ~35 КБ gz; на localhost/dev (Sentry выключен) чанк не грузится. `replay: false` убирает `@sentry/replay` из сборки целиком (тарифы с малой квотой replay).
 - **Tunnel** `/api/sentry-tunnel` (с test-mode gate против полива прод-Sentry событиями из test-image'ов).
@@ -123,12 +124,12 @@ export default defineNuxtConfig({
 ```ts
 const log = createLogger('amo-sync')
 log.debug('low-level diag', { count }) // off в production
-log.info('synced ok', { count }) // + Sentry breadcrumb (info)
-log.warn('rate limit hit', { retry: 3 }) // + Sentry breadcrumb (warning)
-log.error('upstream failed', err) // → Sentry captureException (Error в args) или captureMessage
+log.info('synced ok', { count }) // console + Sentry breadcrumb (info), не issue
+log.warn('rate limit hit', { retry: 3 }) // → issue (level=warning): captureMessage '[amo-sync] rate limit hit'
+log.error('upstream failed', err) // → issue (level=error): captureException(err) — Error в args; иначе captureMessage
 ```
 
-Семантика по уровням и breadcrumb-механика — в `src/runtime/utils/logger.ts`.
+Что именно уходит в Sentry — раздел «Логгер: что уходит в Sentry (модуль ≥ 0.17.0)»; код — `src/runtime/utils/logger.ts` и `logger-report.ts`.
 
 ### `defineSentryTask({ meta, run })`
 
@@ -173,6 +174,28 @@ Sentry зовёт `tracesSampler` только для корневых спан�
 
 После обновления до 0.9.1 число серверных транзакций заметно падает — это отрезан шум, а не потеря запросов.
 
+## Логгер: что уходит в Sentry (модуль ≥ 0.17.0)
+
+`createLogger(tag)` — серверный (`@mttzzz/nuxt-sentry/logger`, auto-import) и браузерный (`@mttzzz/nuxt-sentry/logger/client`) — заводит issue **сам**, а не через `captureConsoleIntegration`. До 0.17.0 `warn`/`error` писали в console, а issue создавала интеграция, и это ломало заголовки: она склеивает аргументы через `String()`, поэтому объект становился `[object Object]`, а при `Error` среди аргументов брала для issue только его и теряла `[tag] сообщение`. claims.pushka.biz, CLAIMS-PUSHKA-BIZ-1B: `console.error: [jobs] pg-boss: error [object Object]`, причина («server shutting down (Queue: …)») лежала только в Extra Data, а в Telegram приходит один заголовок.
+
+| Вызов                                           | Что уходит в Sentry                                                                                                                                                            |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `warn` / `error`, среди аргументов нет `Error`  | `captureMessage`: заголовок `[tag] сообщение: причина`, `level` `warning` / `error`, тег `source: tag`, extra `{ message, args }`, стек места вызова; fingerprint не задаётся  |
+| `warn` / `error`, среди аргументов есть `Error` | `captureException(error)` — первый `Error`: настоящий стек и группировка по умолчанию, заголовок — сама ошибка; тег `source: tag`, extra `{ logger: '[tag] сообщение', args }` |
+| `info`                                          | console + breadcrumb `level: info` (контекст, не issue)                                                                                                                        |
+| `debug`                                         | только console, в production молчит                                                                                                                                            |
+
+- **Причина в заголовке.** Сообщение первого `Error` среди аргументов; иначе поле `error` первого обычного объекта среди аргументов: строка как есть, у `Error` или объекта — их `message`. `logger.error('pg-boss: error', { error: text })` даёт `[jobs] pg-boss: error: server shutting down (Queue: emails.send, Worker: <uuid>)`. Берётся только первая строка, пробелы схлопываются, UUID заменяются на `<uuid>`, длина — до 120 знаков (обрезка кончается «…»). Других источников причины нет: строка в аргументах (`logger.error('x', String(err))`) и поле с другим именем (`{ err }`) остаются только в extra `args`.
+- **Группировка — по стеку места вызова**, как до 0.17.0. fingerprint не задаётся: Sentry группирует message-событие по стеку единственного потока (`threads`), который логгер снимает у места вызова (`attachStacktrace: true` в init модуля плюс синтетическое исключение, `Error.stackTraceLimit` = 50). Причина и текст сообщения живут только в заголовке и extra, поэтому интерполированные значения (id, email, `String(err)`) один issue не дробят. Следствие: одно сообщение из двух мест вызова — две issue, разные сообщения и причины из одного места — одна. У варианта с `Error` группировка по умолчанию — по стеку ошибки.
+- **Консоль.** Строка прежняя: `[tag]`, сообщение, аргументы — но пишется мимо console-инструментации SDK (`consoleSandbox` из `@sentry/core`), поэтому `captureConsoleIntegration` второго issue по тому же вызову не заводит: одно событие на вызов. Интеграция остаётся включённой для чужого `console.warn/error` (сторонние библиотеки, Vue). Console-breadcrumb SDK строки логгера тоже не видит, поэтому логгер кладёт его сам — той же формы (category `console`, `data.arguments`, сообщение — заголовок): контекст соседних событий и консоль в Session Replay остаются.
+- **Стек.** Событие без `Error` несёт стек вызывающего: кадры логгера отрезаны `Error.captureStackTrace` (V8, JavaScriptCore); этот стек — ключ группировки. В Firefox метода нет: стек идёт целиком, кадры логгера в нём постоянны, а места вызова различаются глубже, так что группировка не страдает (culprit — кадр логгера).
+- **Выключено.** `SENTRY_DISABLED=1`, localhost, dev, страница из `client.disabledRoutes` — только console: ни события, ни крошки.
+- **Одна копия `@sentry/core`.** `consoleSandbox` снимает инструментацию той копии ядра, что её поставила. При двух копиях (дрейф версий `@sentry/*`, см. «Установка») строка логгера дошла бы до `captureConsoleIntegration`, и по каждому вызову было бы два события. Версии `@sentry/*` держать одной.
+
+Первый деплой с 0.17.0 разово перегруппирует часть событий: warn/error без `Error` в аргументах раньше приходили исключением `console.<level>` (группировка по его стеку и типу), теперь это message-событие со стеком в `threads` — хеш группировки другой, и повторяющиеся предупреждения заведут новые issue; старые перестанут получать события, их можно закрыть. События с `Error` по-прежнему идут `captureException(error)` с тем же стеком и типом. Заголовки новых issue — `[tag] сообщение[: причина]`, а не `console.error: …`.
+
+`LoggerSink` (аргумент `createLoggerWithSink`): вместо `withSourceScope` — `capture(report)`; console-breadcrumb для `warn`/`error` кладёт он же (в боевом sink'е — `sendLoggerReport` из `logger-report.ts`).
+
 ## Error pipeline customization
 
 В `nuxt.config.ts`:
@@ -199,13 +222,13 @@ Default report: `url`, `method`, `headers` (JSON-serialized), `error.cause` (с 
 
 ### Заголовки console-issue и прямых captureMessage
 
-`captureConsoleIntegration` шлёт `console.warn/error` синтетическим exception'ом без `type` и с `mechanism.synthetic`, и Sentry титулует такой issue именем функции верхнего `in_app`-фрейма — то есть sink'ом логгера (`output`) у всех событий одинаково. `beforeSend` (client + server) прогоняет их через `normalizeConsoleEvent`: ставит `type = console.<level>`, снимает `synthetic` (иначе сервер не кладёт `type` в metadata и заголовок остаётся именем функции) — заголовок становится `console.warn: [tag] сообщение` — и гасит `in_app` у фреймов sink'а, чтобы culprit указывал на вызывающий код.
+`captureConsoleIntegration` шлёт чужие `console.warn/error` (сторонние библиотеки, Vue, прикладные обёртки над console; логгер модуля с 0.17.0 заводит issue сам — см. «Логгер: что уходит в Sentry») синтетическим exception'ом без `type` и с `mechanism.synthetic`, и Sentry титулует такой issue именем функции верхнего `in_app`-фрейма — для обёртки над console это её собственное имя, у всех событий одинаковое (до 0.17.0 так выходило и у sink'а логгера: `output`). `beforeSend` (client + server) прогоняет их через `normalizeConsoleEvent`: ставит `type = console.<level>`, снимает `synthetic` (иначе сервер не кладёт `type` в metadata и заголовок остаётся именем функции) — заголовок становится `console.warn: [tag] сообщение` — и гасит `in_app` у фреймов обвязки (`output`, `withSourceScope`, `warn`/`error`…), чтобы culprit указывал на вызывающий код.
 
-Группировка — по стеку вызывающего, поэтому стек синтетического исключения обязан до него доставать: `Error.stackTraceLimit` поднят до 50 (`instrument.server.ts`, `plugin.client.ts`). С дефолтными 10 кадрами обвязка `captureConsole` + `withSourceScope` + sink съедала стек целиком, все `logger.error` приложения приходили с одинаковым «system-only» стеком и слипались в один issue (ai.pushka.biz, AI-PUSHKA-BIZ-5J: три разных сообщения в одном issue). Текст сообщения в группировке не участвует — интерполированные идентификаторы в нём безопасны.
+Группировка — по стеку вызывающего, поэтому стек синтетического исключения обязан до него доставать: `Error.stackTraceLimit` поднят до 50 (`instrument.server.ts`, `plugin.client.ts`). С дефолтными 10 кадрами обвязка `captureConsole` + `withSourceScope` + sink (так звался sink логгера до 0.17.0) съедала стек целиком, все `logger.error` приложения приходили с одинаковым «system-only» стеком и слипались в один issue (ai.pushka.biz, AI-PUSHKA-BIZ-5J: три разных сообщения в одном issue). Текст сообщения в группировке не участвует — интерполированные идентификаторы в нём безопасны. С 0.17.0 событие логгера несёт стек вызывающего, снятый самим логгером (`Error.captureStackTrace`), и группируется по нему же: fingerprint не задаётся, текст сообщения в группировке по-прежнему не участвует; лимит в 50 кадров нужен и ему, и console-событиям чужого кода.
 
 Первый деплой после обновления разово перегруппирует существующие console-issue: старые перестанут получать события, заведутся новые с читаемыми заголовками.
 
-Прямой `Sentry.captureMessage(text, { level, fingerprint, … })` под тем же `attachStacktrace: true` уезжает той же формой (typeless synthetic exception, mechanism `generic`) — и без нормализации сервер титулует issue именем функции crash-location (ai.pushka.biz AI-PUSHKA-BIZ-5Q: «announceFeedback» вместо «Обратная связь от …»). `normalizeMessageEvent` переносит стек в `threads` (как `attach_stacktrace` в sentry-python): событие становится message-событием, заголовок — первая строка сообщения, стек виден в issue, группировка — по стеку вызывающего либо по переданному `fingerprint`. Console-события и настоящие исключения не трогаются.
+Прямой `Sentry.captureMessage(text, { level, fingerprint, … })` под тем же `attachStacktrace: true` уезжает той же формой (typeless synthetic exception, mechanism `generic`) — и без нормализации сервер титулует issue именем функции crash-location (ai.pushka.biz AI-PUSHKA-BIZ-5Q: «announceFeedback» вместо «Обратная связь от …»). `normalizeMessageEvent` переносит стек в `threads` (как `attach_stacktrace` в sentry-python): событие становится message-событием, заголовок — первая строка сообщения, стек виден в issue, группировка — по стеку вызывающего либо по переданному `fingerprint`. Так приходят и warn/error логгера модуля без `Error` в аргументах (≥ 0.17.0): без fingerprint, группировка — по стеку места вызова. Console-события и настоящие исключения не трогаются.
 
 ## Сбои загрузки чанков: `app:chunk-reload-blocked`
 
