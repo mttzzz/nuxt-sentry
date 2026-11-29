@@ -32,6 +32,41 @@ function framesOf(event: Event | undefined): StackFrame[] {
   return event?.threads?.values?.[0]?.stacktrace?.frames ?? []
 }
 
+/*
+ * Порядок, в котором SDK отдаёт события транспорту, — не контракт (обработка события может стать асинхронной), поэтому
+ * событие выбирается только по тому, что оно несёт: заголовку или метке места вызова `site` в аргументах логгера, —
+ * а не по позиции в списке.
+ */
+function exactlyOne(found: Event[], what: string): Event {
+  const [only] = found
+  if (found.length !== 1 || only === undefined) {
+    throw new Error(`${what}: нужно ровно одно событие, найдено ${String(found.length)}`)
+  }
+  return only
+}
+
+function eventWithMessage(events: Event[], message: string): Event {
+  return exactlyOne(
+    events.filter((event) => event.message === message),
+    `заголовок «${message}»`,
+  )
+}
+
+/* Метка `site` едет в первом аргументе логгера, то есть в `extra.args`. */
+function siteOf(event: Event): unknown {
+  const args: unknown = event.extra?.args
+  const list: unknown[] = Array.isArray(args) ? args : []
+  const [first] = list
+  return typeof first === 'object' && first !== null && 'site' in first ? first.site : undefined
+}
+
+function eventAtSite(events: Event[], site: string): Event {
+  return exactlyOne(
+    events.filter((event) => siteOf(event) === site),
+    `место «${site}»`,
+  )
+}
+
 /* Места вызова логгера: по имени функции их различает стек. Вызовы не хвостовые — результат нигде не нужен, а
  * `void`-функция с вызовом в конце кадр не теряет. */
 function commandFailed(logger: ClientLogger, id: number): void {
@@ -39,11 +74,11 @@ function commandFailed(logger: ClientLogger, id: number): void {
 }
 
 function sourceOneFailed(logger: ClientLogger): void {
-  logger.warn('Источник недоступен')
+  logger.warn('Источник недоступен', { site: 'one' })
 }
 
 function sourceTwoFailed(logger: ClientLogger): void {
-  logger.warn('Источник недоступен')
+  logger.warn('Источник недоступен', { site: 'two' })
 }
 
 function entryPoint(logger: ClientLogger): void {
@@ -105,15 +140,13 @@ describe('client createLogger на настоящем SDK', () => {
     }
 
     const events = await client.drain()
-    expect(events.map((event) => event.message)).toEqual([
-      '[amo-engine] Команда amo.update (#12345) упала',
-      '[amo-engine] Команда amo.update (#67890) упала',
-    ])
-    expect(events.map((event) => event.fingerprint)).toEqual([undefined, undefined])
+    expect(events).toHaveLength(2)
+    const first = eventWithMessage(events, '[amo-engine] Команда amo.update (#12345) упала')
+    const second = eventWithMessage(events, '[amo-engine] Команда amo.update (#67890) упала')
+    expect(events.every((event) => event.fingerprint === undefined)).toBe(true)
     expect(events.every((event) => event.level === 'warning')).toBe(true)
-    const [first, second] = events.map((event) => framesOf(event))
-    expect(first?.length).toBeGreaterThan(0)
-    expect(first).toEqual(second)
+    expect(framesOf(first).length).toBeGreaterThan(0)
+    expect(framesOf(first)).toEqual(framesOf(second))
   })
 
   it('одно сообщение из двух мест вызова: заголовок один, стеки разные, fingerprint не задан — две issue', async () => {
@@ -122,11 +155,14 @@ describe('client createLogger на настоящем SDK', () => {
     sourceOneFailed(logger)
     sourceTwoFailed(logger)
 
-    const [one, two] = await client.drain()
-    expect(one?.message).toBe('[sources] Источник недоступен')
-    expect(two?.message).toBe(one?.message)
-    expect(one?.fingerprint).toBeUndefined()
-    expect(two?.fingerprint).toBeUndefined()
+    const events = await client.drain()
+    expect(events).toHaveLength(2)
+    const one = eventAtSite(events, 'one')
+    const two = eventAtSite(events, 'two')
+    expect(one.message).toBe('[sources] Источник недоступен')
+    expect(two.message).toBe(one.message)
+    expect(one.fingerprint).toBeUndefined()
+    expect(two.fingerprint).toBeUndefined()
     expect(framesOf(one).at(-1)?.function).toBe('sourceOneFailed')
     expect(framesOf(two).at(-1)?.function).toBe('sourceTwoFailed')
     expect(framesOf(one)).not.toEqual(framesOf(two))
@@ -176,9 +212,9 @@ describe('client createLogger на настоящем SDK', () => {
     console.error('[third-party] carrier')
 
     const events = await client.drain()
-    /* Носитель — последнее событие: к нему крошка предыдущего чужого console уже добавлена (у первого — ещё нет). */
-    const carrier = events.at(-1)
-    const messages = (carrier?.breadcrumbs ?? [])
+    /* Носитель — событие последнего чужого console.error: его крошки — вся лента сцены до этого вызова. */
+    const carrier = eventWithMessage(events, '[third-party] carrier')
+    const messages = (carrier.breadcrumbs ?? [])
       .filter((crumb) => crumb.category === 'console')
       .map((crumb) => crumb.message)
     expect(messages).toContain('[crumbs] pg-boss: error: server shutting down')

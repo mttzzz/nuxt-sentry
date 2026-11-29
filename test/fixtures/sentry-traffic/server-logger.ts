@@ -5,6 +5,10 @@
  *
  * Запускается ПОД BUN отдельным процессом с NODE_ENV=production (логгер включает Sentry только в production):
  * Sentry.init патчит console, Bun.serve и globalThis.fetch на весь процесс, и в воркере vitest этого делать нельзя.
+ *
+ * Порядок `events` в сводке — порядок, в котором конверты дошли до приёмника, а не порядок вызовов логгера: каждое
+ * событие уходит отдельным параллельным запросом и под нагрузкой обгоняет соседей. Поэтому тест выбирает события по
+ * содержимому (заголовок, метка `site` в аргументах), а не по позиции. `consoleCalls` пишется синхронно — в порядке вызовов.
  */
 import * as Sentry from '@sentry/bun'
 
@@ -73,12 +77,13 @@ function objectErrorSite(): void {
 function infoSite(): void {
   jobs.info('synced', { count: 5 })
 }
-/* Одно сообщение из двух разных мест. */
+/* Одно сообщение из двух разных мест. Метка `site` в аргументах — то, по чему тест отличает события: порядок их
+   прихода в приёмник случаен. */
 function sourceOneSite(): void {
-  amo.warn('Источник недоступен', { error: 'ECONNRESET' })
+  amo.warn('Источник недоступен', { error: 'ECONNRESET', site: 'one' })
 }
 function sourceTwoSite(): void {
-  amo.warn('Источник недоступен', { error: 'ECONNRESET' })
+  amo.warn('Источник недоступен', { error: 'ECONNRESET', site: 'two' })
 }
 /* Цепочка вызовов: стек события обязан дойти от листа до самого верха. */
 function entrySite(): void {

@@ -27,7 +27,7 @@ interface LoggerEvent {
   logger?: string
   fingerprint?: string[]
   tags?: Record<string, string>
-  extra?: Record<string, unknown>
+  extra?: { message?: string; logger?: string; args?: unknown[] }
   exception?: { values?: { type?: string; value?: string; mechanism?: { type?: string } }[] }
   threads?: { values?: { stacktrace?: { frames?: Frame[] } }[] }
   breadcrumbs?: CrumbRecord[]
@@ -58,22 +58,42 @@ beforeAll(() => {
   outcome = JSON.parse(proc.stdout.trim().split('\n').at(-1) ?? 'null') as Outcome
 })
 
+/*
+ * Порядок событий в `outcome.events` — порядок, в котором конверты дошли до приёмника, а не порядок вызовов логгера:
+ * каждое событие уходит отдельным параллельным запросом и под нагрузкой обгоняет соседей (в CI два события одного
+ * сообщения пришли в обратном порядке). Поэтому событие выбирается только по тому, что оно несёт, — заголовку,
+ * значению исключения или метке места вызова `site` в аргументах, — но не по позиции в списке.
+ */
 function eventsWithMessage(message: string): LoggerEvent[] {
-  const found = outcome.events.filter((event) => event.message === message)
-  if (found.length === 0) {
+  return outcome.events.filter((event) => event.message === message)
+}
+
+/* Ровно одно событие: при нескольких совпадениях «первое» было бы выбором по порядку прихода. */
+function exactlyOne(found: LoggerEvent[], what: string): LoggerEvent {
+  const [only] = found
+  if (found.length !== 1 || only === undefined) {
     throw new Error(
-      `Нет события с заголовком «${message}»; есть: ${JSON.stringify(outcome.events.map((e) => e.message))}`,
+      `${what}: нужно ровно одно событие, найдено ${String(found.length)}; есть: ${JSON.stringify(outcome.events.map((e) => e.message))}`,
     )
   }
-  return found
+  return only
 }
 
 function eventWithMessage(message: string): LoggerEvent {
-  const [first] = eventsWithMessage(message)
-  if (first === undefined) {
-    throw new Error(`Нет события с заголовком «${message}»`)
-  }
-  return first
+  return exactlyOne(eventsWithMessage(message), `заголовок «${message}»`)
+}
+
+/* Метку `site` фикстура кладёт в первый аргумент логгера, он едет в `extra.args`. */
+function siteOf(event: LoggerEvent): unknown {
+  const [first] = event.extra?.args ?? []
+  return typeof first === 'object' && first !== null && 'site' in first ? first.site : undefined
+}
+
+function eventAtSite(message: string, site: string): LoggerEvent {
+  return exactlyOne(
+    eventsWithMessage(message).filter((event) => siteOf(event) === site),
+    `заголовок «${message}», место «${site}»`,
+  )
 }
 
 /* Кадры стека message-события (normalizeMessageEvent переносит его в threads); порядок — от старых к новым. */
@@ -127,9 +147,12 @@ describe('логгер заводит issue сам: группировка по 
   })
 
   it('одно сообщение из двух мест вызова: заголовок один, кадры разные — две issue', () => {
-    const [one, two] = eventsWithMessage(SOURCE_DOWN)
-    expect(one?.fingerprint).toBeUndefined()
-    expect(two?.fingerprint).toBeUndefined()
+    /* Выбор по метке места вызова, а не по позиции: порядок прихода событий в приёмник случаен. */
+    expect(eventsWithMessage(SOURCE_DOWN)).toHaveLength(2)
+    const one = eventAtSite(SOURCE_DOWN, 'one')
+    const two = eventAtSite(SOURCE_DOWN, 'two')
+    expect(one.fingerprint).toBeUndefined()
+    expect(two.fingerprint).toBeUndefined()
     expect(framesOf(one).at(-1)?.function).toBe('sourceOneSite')
     expect(framesOf(two).at(-1)?.function).toBe('sourceTwoSite')
     expect(framesOf(one).at(-1)?.lineno).not.toBe(framesOf(two).at(-1)?.lineno)
@@ -192,8 +215,8 @@ describe('логгер заводит issue сам: консоль и крошк
       { level: 'error', args: ['[jobs]', 'Task sync failed', {}] },
       { level: 'warn', args: ['[jobs]', 'Источник files упал (http)', { error: {} }] },
       { level: 'info', args: ['[jobs]', 'synced', { count: 5 }] },
-      { level: 'warn', args: ['[amo-engine]', 'Источник недоступен', { error: 'ECONNRESET' }] },
-      { level: 'warn', args: ['[amo-engine]', 'Источник недоступен', { error: 'ECONNRESET' }] },
+      { level: 'warn', args: ['[amo-engine]', 'Источник недоступен', { error: 'ECONNRESET', site: 'one' }] },
+      { level: 'warn', args: ['[amo-engine]', 'Источник недоступен', { error: 'ECONNRESET', site: 'two' }] },
       { level: 'warn', args: ['[jobs]', 'вложенный вызов'] },
     ])
   })

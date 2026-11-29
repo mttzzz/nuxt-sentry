@@ -12,7 +12,8 @@ import { createClientBeforeSend } from '../../../src/runtime/utils/before-send'
  * SDK запомнит спай как «оригинальный» console-метод, и consoleSandbox логгера будет писать именно в него.
  */
 export interface CaptureClient {
-  /* События, дошедшие до транспорта (после beforeSend модуля) с прошлого вызова; список после вызова пуст. */
+  /* События, дошедшие до транспорта (после beforeSend модуля) с прошлого вызова; список после вызова пуст. Порядок
+     в списке — не контракт: тесты выбирают события по содержимому, а не по позиции. */
   drain: () => Promise<Event[]>
   dispose: () => Promise<void>
 }
