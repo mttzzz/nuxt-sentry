@@ -16,7 +16,8 @@ import type { ModuleOptions, PublicRuntimeSentryConfig, ResolvedModuleOptions } 
 import { EARLY_BEACON_HEAD_KEY, buildEarlyBeaconScript } from './runtime/utils/early-beacon'
 import { createRouteMatcher } from './runtime/utils/route-patterns'
 import { buildTunnelIngestUrl } from './runtime/utils/tunnel-ingest-url'
-import { stripServerSourcemaps } from './strip-sourcemaps'
+import { deferredUploadFile, inlinePluginOptions, setupDeferredUpload } from './sourcemap-plugin'
+import { stripClientSourcemaps, stripServerSourcemaps } from './strip-sourcemaps'
 
 export type { ModuleOptions } from './runtime/types'
 
@@ -301,6 +302,7 @@ export default defineNuxtModule<ModuleOptions>({
      * и при наличии SENTRY_AUTH_TOKEN. Без токена плагин в no-op, но мы лучше
      * не подключаем чтобы лишний раз не шуметь варнингами.
      */
+    let deferredUpload = false
     if (process.env.NODE_ENV === 'production' && process.env.SENTRY_AUTH_TOKEN) {
       /*
        * Плагин 11 исполняет npm-CLI `sentry` внутри своего процесса (release, set-commits, deploy, загрузка карт), и CLI шлёт
@@ -311,38 +313,23 @@ export default defineNuxtModule<ModuleOptions>({
       process.env.SENTRY_CLI_NO_TELEMETRY ??= '1'
       nuxt.options.vite.plugins ??= []
       const plugins = Array.isArray(nuxt.options.vite.plugins) ? nuxt.options.vite.plugins : [nuxt.options.vite.plugins]
-      plugins.push(
-        sentryVitePlugin({
-          org: resolved.org,
-          project: resolved.project,
-          authToken: process.env.SENTRY_AUTH_TOKEN,
-          silent: true,
-          telemetry: false,
-          /*
-           * Карты нужны Sentry на загрузке, а не рантайму: под стартует без --enable-source-maps, браузер их не запрашивает
-           * (client.sourcemap — 'hidden'). Плагин (с 11.12) кладёт каждую карту на загрузку и убирает её из бандла ДО записи в
-           * выходной каталог Vite — `delete bundle[mapFileName]` в generateBundle, — так что ни в `.output/public`, ни в образ, ни
-           * на CDN карты не попадают вовсе. Карта 'visible' (client.sourcemap: true) переключается в 'hidden': без комментария
-           * sourceMappingURL браузер её не запрашивает. До 0.16.0 карты удалял хук `nitro:build:public-assets`: глоб плагина
-           * `.output/**\/*.map` срабатывал, когда `.output/public` ещё не существовало, и не находил ничего.
-           */
-          sourcemaps: { deleteSourcemapsAfterUpload: true },
-          /*
-           * Release создаётся в Sentry только если SENTRY_RELEASE задан в env билда.
-           * setCommits.auto → линкует коммиты от prev-release до current (suspect commits).
-           * deploy.env=production → метит release как задеплоенный (Releases UI).
-           */
-          ...(release
-            ? {
-                release: {
-                  name: release,
-                  setCommits: { auto: true, ignoreMissing: true },
-                  deploy: { env: 'production' },
-                },
-              }
-            : {}),
-        }),
-      )
+      const identity = { org: resolved.org, project: resolved.project, release }
+      const deferredFile = deferredUploadFile()
+      if (deferredFile) {
+        /* SENTRY_DEFERRED_UPLOAD_FILE: карты грузит отдельный процесс после клиентской сборки, сама сборка в Sentry не ходит. */
+        deferredUpload = true
+        plugins.push(
+          ...setupDeferredUpload({
+            nuxt,
+            file: deferredFile,
+            uploaderFile: resolver.resolve('./runtime/sourcemap-upload-cli.js'),
+            url: process.env.SENTRY_URL,
+            ...identity,
+          }),
+        )
+      } else {
+        plugins.push(sentryVitePlugin(inlinePluginOptions(identity)))
+      }
       nuxt.options.vite.plugins = plugins
     }
 
@@ -353,6 +340,10 @@ export default defineNuxtModule<ModuleOptions>({
       }
       nitro.hooks.hook('compiled', async () => {
         await stripServerSourcemaps(nuxt.options.rootDir)
+        /* Режим отдельной загрузки: основная чистка клиентских карт — на nitro:build:public-assets, здесь контрольный проход. */
+        if (deferredUpload) {
+          await stripClientSourcemaps(nitro.options.output.publicDir)
+        }
       })
     })
 

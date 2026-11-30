@@ -13,6 +13,9 @@ import { useLogger } from '@nuxt/kit'
  * карты (`.output/public`, до 0.16.0 их чистил хук `nitro:build:public-assets`) убирает сам плагин опцией
  * `sourcemaps.deleteSourcemapsAfterUpload`: карта не пишется в выходной каталог Vite вовсе — см. module.ts.
  *
+ * В режиме отдельной загрузки (SENTRY_DEFERRED_UPLOAD_FILE, sourcemap-plugin.ts) карты, наоборот, остаются в каталоге Vite —
+ * их читает загрузчик, — и Nitro копирует их в `.output/public`; клиентские карты оттуда чистит `stripClientSourcemaps`.
+ *
  * Если появится загрузка серверных карт в Sentry, она обязана отработать ДО этой чистки.
  */
 
@@ -34,6 +37,15 @@ export async function stripServerSourcemaps(rootDir: string): Promise<number> {
   const removed = await removeMapFiles(resolvePath(rootDir, '.output', 'server'))
   if (removed > 0) {
     useLogger('sentry').info(`удалено серверных sourcemap'ов из .output: ${removed}`)
+  }
+  return removed
+}
+
+/* Клиентские карты в публичном каталоге Nitro (`.output/public`) — только в режиме отдельной загрузки. */
+export async function stripClientSourcemaps(publicDir: string): Promise<number> {
+  const removed = await removeMapFiles(publicDir)
+  if (removed > 0) {
+    useLogger('sentry').info(`удалено клиентских sourcemap'ов из .output/public: ${removed}`)
   }
   return removed
 }

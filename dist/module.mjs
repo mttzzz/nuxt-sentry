@@ -1,14 +1,15 @@
 import { useLogger, defineNuxtModule, createResolver, addServerImports, addTemplate, addServerPlugin, addServerHandler, addPlugin } from '@nuxt/kit';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { defu } from 'defu';
-import { existsSync } from 'node:fs';
-import { resolve, isAbsolute } from 'node:path';
+import { existsSync, rmSync, mkdirSync, writeFileSync, openSync, closeSync, appendFileSync } from 'node:fs';
+import { resolve, isAbsolute, dirname } from 'node:path';
 import { EARLY_BEACON_HEAD_KEY, buildEarlyBeaconScript } from '../dist/runtime/utils/early-beacon.js';
 import { createRouteMatcher } from '../dist/runtime/utils/route-patterns.js';
 import { buildTunnelIngestUrl } from '../dist/runtime/utils/tunnel-ingest-url.js';
+import { spawn } from 'node:child_process';
 import { readdir, rm } from 'node:fs/promises';
 
-const version = "0.18.1";
+const version = "0.19.0";
 
 function resolveSourcePath(userPath, rootDir, srcDir) {
   let absolute;
@@ -75,6 +76,162 @@ async function stripServerSourcemaps(rootDir) {
     useLogger("sentry").info(`\u0443\u0434\u0430\u043B\u0435\u043D\u043E \u0441\u0435\u0440\u0432\u0435\u0440\u043D\u044B\u0445 sourcemap'\u043E\u0432 \u0438\u0437 .output: ${removed}`);
   }
   return removed;
+}
+async function stripClientSourcemaps(publicDir) {
+  const removed = await removeMapFiles(publicDir);
+  if (removed > 0) {
+    useLogger("sentry").info(`\u0443\u0434\u0430\u043B\u0435\u043D\u043E \u043A\u043B\u0438\u0435\u043D\u0442\u0441\u043A\u0438\u0445 sourcemap'\u043E\u0432 \u0438\u0437 .output/public: ${removed}`);
+  }
+  return removed;
+}
+
+const DEFERRED_UPLOAD_ENV = "SENTRY_DEFERRED_UPLOAD_FILE";
+const WRAPPER = '"$0" "$1" "$2"; echo $? > "$2.exit"';
+function uploadReleaseOptions(name) {
+  return { name, setCommits: { auto: true, ignoreMissing: true }, deploy: { env: "production" } };
+}
+function inlinePluginOptions({ org, project, release }) {
+  return {
+    org,
+    project,
+    authToken: process.env.SENTRY_AUTH_TOKEN,
+    silent: true,
+    telemetry: false,
+    /*
+     * Карты нужны Sentry на загрузке, а не рантайму: под стартует без --enable-source-maps, браузер их не запрашивает
+     * (client.sourcemap — 'hidden'). Плагин (с 11.12) кладёт каждую карту на загрузку и убирает её из бандла ДО записи в
+     * выходной каталог Vite — `delete bundle[mapFileName]` в generateBundle, — так что ни в `.output/public`, ни в образ, ни
+     * на CDN карты не попадают вовсе. Карта 'visible' (client.sourcemap: true) переключается в 'hidden': без комментария
+     * sourceMappingURL браузер её не запрашивает. До 0.16.0 карты удалял хук `nitro:build:public-assets`: глоб плагина
+     * `.output/**\/*.map` срабатывал, когда `.output/public` ещё не существовало, и не находил ничего.
+     */
+    sourcemaps: { deleteSourcemapsAfterUpload: true },
+    ...release ? { release: uploadReleaseOptions(release) } : {}
+  };
+}
+function deferredPluginOptions({ org, project, release }) {
+  return {
+    org,
+    project,
+    authToken: process.env.SENTRY_AUTH_TOKEN,
+    silent: true,
+    telemetry: false,
+    sourcemaps: { upload: false, deleteSourcemapsAfterUpload: false },
+    release: {
+      ...release ? { name: release } : {},
+      create: false,
+      finalize: false,
+      setCommits: false,
+      deploy: false
+    }
+  };
+}
+function deferredUploadFile(env = process.env) {
+  const raw = env[DEFERRED_UPLOAD_ENV]?.trim();
+  return raw ? resolve(raw) : void 0;
+}
+function buildUploadManifest({ org, project, release }, url, dirs) {
+  const sentryUrl = url?.trim();
+  return {
+    version: 1,
+    org,
+    project,
+    ...release ? { release: uploadReleaseOptions(release) } : {},
+    ...sentryUrl ? { url: sentryUrl } : {},
+    dirs
+  };
+}
+function startDeferredUpload(options) {
+  const { file, manifest, uploaderFile, runtime = process.execPath, spawnProcess = spawn } = options;
+  const logger = options.logger ?? useLogger("sentry");
+  const logFile = `${file}.log`;
+  const exitFile = `${file}.exit`;
+  function recordFailure(error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    try {
+      writeFileSync(exitFile, "1\n");
+      appendFileSync(logFile, `[nuxt-sentry] \u0437\u0430\u0433\u0440\u0443\u0437\u0447\u0438\u043A \u043D\u0435 \u0437\u0430\u043F\u0443\u0449\u0435\u043D: ${reason}
+`);
+    } catch {
+    }
+    logger.warn(`\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0430 sourcemap'\u043E\u0432 \u0432 Sentry \u043D\u0435 \u0437\u0430\u043F\u0443\u0449\u0435\u043D\u0430: ${reason}`);
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(manifest, null, 2)}
+`);
+  let logFd;
+  try {
+    logFd = openSync(logFile, "a");
+    const child = spawnProcess("/bin/sh", ["-c", WRAPPER, runtime, uploaderFile, file], {
+      detached: true,
+      stdio: ["ignore", logFd, logFd]
+    });
+    child.once("error", recordFailure);
+    if (child.pid === void 0) {
+      return;
+    }
+    child.unref();
+    writeFileSync(`${file}.pid`, `${String(child.pid)}
+`);
+    logger.info(`\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0430 sourcemap'\u043E\u0432 \u0432 Sentry \u0443\u0448\u043B\u0430 \u0432 \u0444\u043E\u043D: pid ${String(child.pid)}, \u0436\u0443\u0440\u043D\u0430\u043B ${logFile}`);
+  } catch (error) {
+    recordFailure(error);
+  } finally {
+    if (logFd !== void 0) {
+      closeSync(logFd);
+    }
+  }
+}
+function deferredUploadVitePlugin(options, start = startDeferredUpload) {
+  let started = false;
+  return {
+    name: "@mttzzz/nuxt-sentry:deferred-upload",
+    apply: "build",
+    applyToEnvironment(environment) {
+      return environment.name === "client";
+    },
+    writeBundle: {
+      order: "post",
+      handler(outputOptions) {
+        if (started || !outputOptions.dir) {
+          return;
+        }
+        started = true;
+        try {
+          start({
+            file: options.file,
+            uploaderFile: options.uploaderFile,
+            manifest: buildUploadManifest(options, options.url, [resolve(outputOptions.dir)])
+          });
+        } catch (error) {
+          useLogger("sentry").warn(
+            `\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0430 sourcemap'\u043E\u0432 \u0432 Sentry \u043D\u0435 \u0437\u0430\u043F\u0443\u0449\u0435\u043D\u0430: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+    }
+  };
+}
+function hideClientSourcemaps({ options }) {
+  if (options.sourcemap.client === true || options.sourcemap.client === void 0) {
+    options.sourcemap.client = "hidden";
+  }
+  if (options.vite.build?.sourcemap === true) {
+    options.vite.build.sourcemap = "hidden";
+  }
+}
+function forgetPreviousUpload(file) {
+  for (const suffix of [".exit", ".pid"]) {
+    rmSync(`${file}${suffix}`, { force: true });
+  }
+}
+function setupDeferredUpload({ nuxt, ...options }) {
+  hideClientSourcemaps(nuxt);
+  forgetPreviousUpload(options.file);
+  nuxt.hook("nitro:build:public-assets", async (nitro) => {
+    await stripClientSourcemaps(nitro.options.output.publicDir);
+  });
+  return [...sentryVitePlugin(deferredPluginOptions(options)), deferredUploadVitePlugin(options)];
 }
 
 const DEFAULTS = {
@@ -259,40 +416,27 @@ Server-side files (e.g. server/utils/error-filter.ts) need \`~~/server/...\`.`
         })
       });
     }
+    let deferredUpload = false;
     if (process.env.NODE_ENV === "production" && process.env.SENTRY_AUTH_TOKEN) {
       process.env.SENTRY_CLI_NO_TELEMETRY ??= "1";
       nuxt.options.vite.plugins ??= [];
       const plugins = Array.isArray(nuxt.options.vite.plugins) ? nuxt.options.vite.plugins : [nuxt.options.vite.plugins];
-      plugins.push(
-        sentryVitePlugin({
-          org: resolved.org,
-          project: resolved.project,
-          authToken: process.env.SENTRY_AUTH_TOKEN,
-          silent: true,
-          telemetry: false,
-          /*
-           * Карты нужны Sentry на загрузке, а не рантайму: под стартует без --enable-source-maps, браузер их не запрашивает
-           * (client.sourcemap — 'hidden'). Плагин (с 11.12) кладёт каждую карту на загрузку и убирает её из бандла ДО записи в
-           * выходной каталог Vite — `delete bundle[mapFileName]` в generateBundle, — так что ни в `.output/public`, ни в образ, ни
-           * на CDN карты не попадают вовсе. Карта 'visible' (client.sourcemap: true) переключается в 'hidden': без комментария
-           * sourceMappingURL браузер её не запрашивает. До 0.16.0 карты удалял хук `nitro:build:public-assets`: глоб плагина
-           * `.output/**\/*.map` срабатывал, когда `.output/public` ещё не существовало, и не находил ничего.
-           */
-          sourcemaps: { deleteSourcemapsAfterUpload: true },
-          /*
-           * Release создаётся в Sentry только если SENTRY_RELEASE задан в env билда.
-           * setCommits.auto → линкует коммиты от prev-release до current (suspect commits).
-           * deploy.env=production → метит release как задеплоенный (Releases UI).
-           */
-          ...release ? {
-            release: {
-              name: release,
-              setCommits: { auto: true, ignoreMissing: true },
-              deploy: { env: "production" }
-            }
-          } : {}
-        })
-      );
+      const identity = { org: resolved.org, project: resolved.project, release };
+      const deferredFile = deferredUploadFile();
+      if (deferredFile) {
+        deferredUpload = true;
+        plugins.push(
+          ...setupDeferredUpload({
+            nuxt,
+            file: deferredFile,
+            uploaderFile: resolver.resolve("./runtime/sourcemap-upload-cli.js"),
+            url: process.env.SENTRY_URL,
+            ...identity
+          })
+        );
+      } else {
+        plugins.push(sentryVitePlugin(inlinePluginOptions(identity)));
+      }
       nuxt.options.vite.plugins = plugins;
     }
     nuxt.hook("nitro:init", (nitro) => {
@@ -301,6 +445,9 @@ Server-side files (e.g. server/utils/error-filter.ts) need \`~~/server/...\`.`
       }
       nitro.hooks.hook("compiled", async () => {
         await stripServerSourcemaps(nuxt.options.rootDir);
+        if (deferredUpload) {
+          await stripClientSourcemaps(nitro.options.output.publicDir);
+        }
       });
     });
     nuxt.hook("nitro:config", (nitroConfig) => {
