@@ -13,6 +13,10 @@ import { pathToFileURL } from 'node:url'
  * finalize → deploy (`createRelease`), затем артефакт-бандл с debug-id (`uploadSourcemaps`) — через тот же менеджер
  * `@sentry/bundler-plugins`, что и у плагина.
  *
+ * Отличие одно: `setCommits.shouldNotThrowOnFailure` включён. Сбой `set-commits` (в организации нет интеграции репозитория,
+ * неглубокий клон сборки не даёт найти коммиты) при обычной загрузке обрывает release до finalize и deploy; здесь он не
+ * бросается и на код выхода не влияет, а в журнал уходит одна строка. Коммиты релизу проставляет шаг finalize деплоя.
+ *
  * Коды выхода: 0 — карты загружены; 1 — ошибка загрузки или нечего загружать; 2 — неверный вызов (нет манифеста, он
  * нечитаем, нет SENTRY_AUTH_TOKEN). Токен берётся только из окружения, в манифесте его нет.
  */
@@ -34,7 +38,7 @@ const ARTIFACT_PATTERNS = ['/**/*.js', '/**/*.mjs', '/**/*.cjs', '/**/*.js.map',
  * @property {1} version
  * @property {string} org
  * @property {string} project
- * @property {{ name: string }} [release] те же опции, что при обычной загрузке плагином (имя, setCommits, deploy)
+ * @property {{ name: string, setCommits?: object | false }} [release] те же опции, что при обычной загрузке плагином (имя, setCommits, deploy)
  * @property {string} [url] SENTRY_URL сборки (самохостед Sentry)
  * @property {string[]} dirs абсолютные пути каталогов клиентской сборки
  */
@@ -43,6 +47,7 @@ const ARTIFACT_PATTERNS = ['/**/*.js', '/**/*.mjs', '/**/*.cjs', '/**/*.js.map',
  * @typedef {object} BuildPluginManager
  * @property {() => Promise<void>} createRelease
  * @property {(paths: string[]) => Promise<{ uploaded: boolean, uploadedSourceMapPaths: string[] }>} uploadSourcemaps
+ * @property {{ debug: (message: string, ...params: unknown[]) => void }} [logger] логгер менеджера: тот же объект, которым пишут его внутренности
  */
 
 /**
@@ -158,6 +163,29 @@ function writeStderr(line) {
   process.stderr.write(`${line}\n`)
 }
 
+/* Сообщение плагина о сбое set-commits: `logger.debug` в `createRelease` пакета `@sentry/bundler-plugins`. */
+const SET_COMMITS_FAILED = /setting commits/iu
+
+/**
+ * Опции release для менеджера: те, что в манифесте (их же плагин получает при обычной сборке), плюс
+ * `setCommits.shouldNotThrowOnFailure`. С ним сбой set-commits не доходит до `errorHandler` и не обрывает release до
+ * finalize и deploy, а код выхода от него не зависит. Без `setCommits` плагин сам ставит тот же флаг, а
+ * `setCommits: false` отключает шаг вовсе, поэтому такие release остаются как есть.
+ * @param {UploadManifest['release']} release
+ * @returns {UploadManifest['release']}
+ */
+function managerRelease(release) {
+  if (!release || typeof release.setCommits !== 'object') {
+    return release
+  }
+  return { ...release, setCommits: { ...release.setCommits, shouldNotThrowOnFailure: true } }
+}
+
+/** @param {string} text */
+function oneLine(text) {
+  return text.replaceAll(/\s+/gu, ' ').trim()
+}
+
 /**
  * @param {object} io
  * @param {string[]} io.argv аргументы после имени программы: путь манифеста
@@ -210,7 +238,7 @@ export async function runUpload({
         url: manifest.url,
         telemetry: false,
         silent: false,
-        release: manifest.release,
+        release: managerRelease(manifest.release),
         /* С обработчиком плагин сам ошибки не печатает и не бросает: фиксируем их здесь, итог — в коде выхода. */
         errorHandler: (/** @type {Error} */ error) => {
           errors.push(error)
@@ -223,7 +251,30 @@ export async function runUpload({
       `${LOG_PREFIX} старт: ${manifest.org}/${manifest.project}, релиз ${manifest.release?.name ?? 'определит плагин'}, каталогов ${manifest.dirs.length}`,
     )
 
+    /*
+     * С `shouldNotThrowOnFailure` плагин не отдаёт сбой set-commits `errorHandler`, а пишет его логгером уровнем debug,
+     * который при `debug: false` не виден нигде. Ловим сообщение у логгера менеджера (того же объекта, которым
+     * пользуются его внутренности) и пишем в журнал сами, одной строкой.
+     */
+    /** @type {unknown[]} */
+    const setCommitsFailures = []
+    const { logger } = manager
+    if (logger) {
+      const debug = logger.debug.bind(logger)
+      logger.debug = (message, ...params) => {
+        if (SET_COMMITS_FAILED.test(message)) {
+          setCommitsFailures.push(params[0] ?? message)
+        }
+        debug(message, ...params)
+      }
+    }
+
     await manager.createRelease()
+    if (setCommitsFailures.length > 0) {
+      log(
+        `${LOG_PREFIX} set-commits не прошёл, на загрузку карт это не влияет: ${oneLine(messageOf(setCommitsFailures[0]))}`,
+      )
+    }
     const files = await collectArtifacts(core.globFiles, manifest.dirs)
     const { uploaded, uploadedSourceMapPaths } = await manager.uploadSourcemaps(files)
 
