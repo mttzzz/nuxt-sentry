@@ -35,8 +35,9 @@ import { shouldEnableClientSentry } from './utils/sentry-enabled'
  * stale-chunk reload. Эти проекты ставятся вместе. Композицию делает createClientBeforeSend;
  * отчёты guard'а о проглоченных сбоях чанка (тег chunk.reason) обходят этот последний фильтр.
  *
- * После init плагин слушает `app:chunk-reload-blocked` — событие guard'а «сбой чанка проглочен,
- * перезагрузки не будет» — и шлёт Sentry-событие, по одному на reason (chunk-reload-report.ts).
+ * После init плагин слушает `app:chunk-reload-blocked` — событие guard'а «сбой чанка проглочен, перезагрузки не будет» —
+ * и шлёт Sentry-событие, по одному на reason (chunk-reload-report.ts); у `not-stale` (чанк не грузится при актуальном
+ * билде, вкладка жива) вместо события — breadcrumb: issue он не заводит и уезжает с настоящими событиями вкладки.
  * Исход `unsupported-browser` (браузер без import maps) сюда не доходит: приложение там не
  * стартует — его шлёт ранний inline-beacon из <head> (early-beacon.ts). Исход `retry-failed`
  * (страница не загрузилась и после перезагрузки, guard ≥ 0.6.0) reporter игнорирует: Nuxt стартует
@@ -99,9 +100,18 @@ export default defineNuxtPlugin(async (nuxtApp) => {
    * Watchdog'а ('app:load-timeout') SDK-путь не слушает: приложение к этому моменту не смонтировалось, значит
    * клиентский SDK не поднят — отчёт уходит только ранним beacon'ом (early-beacon.ts). Слушать его здесь
    * означало бы второй отчёт при поднятом SDK.
+   *
+   * В reporter уходят два делегата, а не сам модуль Sentry: пространство имён, ушедшее в значение, не даёт бандлеру
+   * убрать неиспользуемые экспорты @sentry/vue — entry потяжелел бы на весь пакет, а обращение по имени оставляет
+   * tree-shaking как был.
    */
-  listenChunkReloadBlocked((event) => {
-    Sentry.captureEvent(event)
+  listenChunkReloadBlocked({
+    captureEvent: (event) => {
+      Sentry.captureEvent(event)
+    },
+    addBreadcrumb: (breadcrumb) => {
+      Sentry.addBreadcrumb(breadcrumb)
+    },
   })
 
   // Перехват Nuxt/Vue ошибок — captureException sync.

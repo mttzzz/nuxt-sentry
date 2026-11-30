@@ -40,8 +40,13 @@ export default defineNuxtPlugin(async (nuxtApp) => {
     })
   );
   void loadSessionReplay();
-  listenChunkReloadBlocked((event) => {
-    Sentry.captureEvent(event);
+  listenChunkReloadBlocked({
+    captureEvent: (event) => {
+      Sentry.captureEvent(event);
+    },
+    addBreadcrumb: (breadcrumb) => {
+      Sentry.addBreadcrumb(breadcrumb);
+    }
   });
   nuxtApp.hook("app:error", (error) => {
     Sentry.captureException(error);

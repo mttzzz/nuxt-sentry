@@ -29,7 +29,8 @@ import { LOCAL_HOSTS } from './sentry-enabled'
  *   так что SDK к этому событию есть не всегда. Поэтому отправитель — только beacon; reporter SDK-пути
  *   (chunk-reload-report.ts) `retry-failed` игнорирует, и при поднятом SDK дубля нет.
  *
- * Остальные reason он игнорирует: при них приложение живо, и их шлёт плагин (chunk-reload-report.ts).
+ * Остальные reason он игнорирует: при них приложение живо, и их шлёт плагин (chunk-reload-report.ts) — событием, а у
+ * `not-stale` плагин пишет только breadcrumb.
  * Одно событие на reason за загрузку страницы — как у reporter'а SDK-пути.
  *
  * Второе window-событие — `app:load-timeout` (guard ≥ 0.7.0): watchdog'а «приложение не загрузилось за N с».

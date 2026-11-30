@@ -1,7 +1,7 @@
 import type { Event } from '@sentry/core'
 import { describe, expect, it } from 'vitest'
 
-import { toChunkReloadBlockedEvent, type ChunkReloadBlockedDetail } from '../../src/runtime/utils/chunk-reload-report'
+import { toChunkReloadBlockedEvent, type ChunkEventDetail } from '../../src/runtime/utils/chunk-reload-report'
 import {
   DSN,
   IPHONE_UA,
@@ -146,7 +146,7 @@ describe('ранний beacon: retry-failed совпадает с SDK-мапин
     ['объект, чьё чтение свойств бросает', hostile],
   ])('ошибка: %s', (_name, error) => {
     for (const kind of KINDS) {
-      const detail: ChunkReloadBlockedDetail = { reason: 'retry-failed', kind, error }
+      const detail: ChunkEventDetail = { reason: 'retry-failed', kind, error }
 
       expect(sentReport(detail)).toEqual(reportOf(toChunkReloadBlockedEvent(detail)))
     }
@@ -160,7 +160,7 @@ describe('ранний beacon: retry-failed совпадает с SDK-мапин
   ])('url: %s', (_name, url) => {
     const detail: unknown = { reason: 'retry-failed', kind: 'entry', url }
 
-    expect(sentReport(detail)).toEqual(reportOf(toChunkReloadBlockedEvent(detail as ChunkReloadBlockedDetail)))
+    expect(sentReport(detail)).toEqual(reportOf(toChunkReloadBlockedEvent(detail as ChunkEventDetail)))
   })
 
   it('detail с бросающим геттером error: событие всё равно уходит, без сведений об ошибке', () => {
