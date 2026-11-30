@@ -1,10 +1,10 @@
 # @mttzzz/nuxt-sentry
 
-Nuxt 4 module: shared Sentry boilerplate (server init, client init, Prisma span normalization, nitro error capture, tunnel) для проектов pushka.biz/modmb.com.
+Nuxt 4.7+ module для Nitro 3: shared Sentry boilerplate (server init, client init, Prisma span normalization, nitro error capture, tunnel) для проектов pushka.biz/modmb.com. Версия 1.x — только Nitro 3 (`nitro`); проекты на Nitro 2 (`nitropack`) остаются на 0.x.
 
 ## Что даёт
 
-- **Server `Sentry.init`** в top-level rollup chunk (`instrument.server.mjs`) — Sentry/OTEL стартуют до application code, Prisma + Redis instrumentation.
+- **Server `Sentry.init`** вторым входом сборки Nitro 3 (`instrument.server.mjs`, первый импорт главного `index.mjs`; сборщики `rolldown`, `rollup`, `bun`) — Sentry/OTEL стартуют до application code, Prisma + Redis instrumentation. Раздел «Версия 1.0: только Nitro 3».
 - **Server `tracesSampler`** — решает, какие корневые спаны становятся транзакциями: корневые db/cache-спаны (Redis-команды вне запроса) и `ignoredRoutes` отрезаются, очереди идут по `queueTracesSampleRate`, остальное — по `tracesSampleRate`. Подробности — раздел «Серверный tracesSampler».
 - **Prisma span normalization** — санитизирует `db.query.text`, дедупит `IN (?,?,?)` → `IN (?)`, `CONCAT(...)` → `CONCAT(?)`.
 - **Nitro `error` hook → Sentry** — форвардит unhandled-ошибки из request-pipeline (`@sentry/bun` сам по себе ловит только process-level).
@@ -25,6 +25,17 @@ bun add github:mttzzz/nuxt-sentry#main
 # peer deps уже стоят в проектах: @sentry/bun, @sentry/vue, @sentry/replay, @sentry/core (все ^11.10.0), @sentry/vite-plugin (^11.8.0), @opentelemetry/api (^1.9.0, с 0.15.2)
 # @sentry/* держать ОДНОЙ версии (вторая копия @sentry/core при дрейфе ломает replay и клиент молча); @sentry/replay — в той же версии, что @sentry/vue
 ```
+
+## Версия 1.0: только Nitro 3
+
+1.x написан под Nitro 3 (`nitro`, h3 v2) и Nuxt ≥ 4.7; веток под Nitro 2 (`nitropack`, h3 v1) в нём нет. Проекты на Nitro 2 остаются на 0.x (`github:mttzzz/nuxt-sentry#v0.18.1`).
+
+- **Требования.** Nuxt ≥ 4.7 и `nitro` в `dependencies` проекта: по `package.json` Nuxt выбирает Nitro 3 (peer `nitro >=3.0.0-0`). На Nitro 2 модуль бросает на setup («модуль 1.x работает только на Nitro 3»): `meta.compatibility` при несовпадении лишь отключает модуль с предупреждением, и сервер остался бы без Sentry молча.
+- **Как серверный `Sentry.init` попадает в сборку.** Модуль добавляет в сборку Nitro второй вход `instrument.server.mjs` (хук `build:config`) и дописывает `import './instrument.server.mjs'` первой строкой главного `index.mjs` (плагин в `buildPlugins`, он общий для всех сборщиков). Init исполняется раньше кода приложения у `rolldown` (по умолчанию), `rollup` и `bun`. Однофайловая сборка (`inlineDynamicImports`) и сборщики без второго входа (`rspack`, `vite` — в смоуке не проверялись) получают init модулем в `polyfills` Nitro: его каждый entry импортирует первым. Если init не выполнился, плагин `capture-errors` бросает на старте с понятным текстом, а не теряет серверные события молча.
+- **Серверный код.** Обработчик tunnel — на `nuxt/server`; плагины — Nitro 3 (`nitro3`); событие запроса — веб-стандартный `Request` (`event.req`), а не `event.node.req`. `defineSentryTask` берёт `defineTask` из `nitro/task`.
+- **Фильтр и enricher ошибок** (`errorReportFilter`, `errorReportEnricher`) получают ошибку Nitro 3 как есть: `HTTPError` h3 v2 с полями `status` / `statusText` (вместо `statusCode` / `statusMessage` h3 v1). Необработанную ошибку h3 оборачивает в `HTTPError` с `unhandled: true`, в Sentry уходит исходная ошибка из `cause`. Второй аргумент enricher — событие запроса Nitro 3 (`event.req`, `event.url`, `event.context`), без `event.node`. `extra.url` — путь без query.
+- **Серверные карты** чистятся в каталоге вывода сервера (`nitro.options.output.serverDir`) после сборки Nitro, а не в `.output`.
+- **Проверка.** `test/e2e/nitro-v3-server.test.ts` собирает playground на Nuxt 4.7 + `nitro@3.0.261103-rc` сборщиками `rolldown` и `bun`, поднимает собранный сервер и принимает конверты локальным приёмником вместо Sentry: порядок init, ошибка обработчика, 4xx, `logger.error`, tunnel.
 
 ## Конфиг
 
@@ -84,7 +95,7 @@ export default defineNuxtConfig({
 | текст нативной сетевой ошибки `fetch` (браузер)     | суффикс ` (host)` дописывался только к абсолютным URL (на относительном `new URL(url)` без базы падал) | `enhanceFetchErrorMessages: 'always'` дописывает хост в `error.message` и для относительных URL: «Load failed (ai.pushka.biz)» ломает проверки приложения и AI SDK (`message === 'load failed'`) | `'report-only'` (≥ 0.15.1): текст ошибки приложения нативный, хост — только в значении исключения события Sentry (у относительных URL он там теперь тоже есть) |
 | интеграция `PostgresJs` (с 11.11)                   | на Bun её не было                                                                                      | по умолчанию: подписка на канал `postgres:query` postgres ≥ 4, на каждый запрос разбор текста SQL ещё до решения «будет ли спан»                                                                 | снята, когда `tracesSampleRate` и `queueTracesSampleRate` равны 0 (≥ 0.16.0); с трейсами остаётся — замер ниже                                                 |
 
-Что оставлено как умолчание 11 (побочных эффектов на мониторинг нет): `conversationIdIntegration`, error-интеграции фреймворков, `Nitro` (на Nitro 2/h3 1.x инертна; на Nitro 3 она добавляла бы `Server-Timing: sentry-trace/baggage` — проверить при миграции). Трассировка Sentry в 11 — потоковые спаны по умолчанию; у проектов с `tracesSampleRate > 0` (кроме ai.pushka.biz: там 0) вместо транзакций пойдут спаны, и добавятся каналы-интеграции (postgres, ioredis и др.) — квоту сверить после бампа.
+Что оставлено как умолчание 11 (побочных эффектов на мониторинг нет): `conversationIdIntegration`, error-интеграции фреймворков, `Nitro` (на Nitro 3 проверено смоуком 1.0: в ответах нет `Server-Timing`, `sentry-trace` и `baggage`). Трассировка Sentry в 11 — потоковые спаны по умолчанию; у проектов с `tracesSampleRate > 0` (кроме ai.pushka.biz: там 0) вместо транзакций пойдут спаны, и добавятся каналы-интеграции (postgres, ioredis и др.) — квоту сверить после бампа.
 
 ### Загрузка карт: что делает сборка (модуль ≥ 0.15.1)
 

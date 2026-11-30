@@ -24,6 +24,11 @@ const BEACON_OPTIONS = {
   version,
 }
 
+/* Минификатор клиентского бандла (Vite 8, oxc) сам выбирает кавычки: паттерн лежит в `"…"`, `'…'` или `` `…` ``. */
+function includesPattern(code: string, pattern: string): boolean {
+  return ['"', "'", '`'].some((quote) => code.includes(`${quote}${pattern}${quote}`))
+}
+
 describe('module e2e — fixture: disabled-routes (sentry.client.disabledRoutes)', () => {
   it('ранний inline-beacon: в <head> скрипт с гейтом и паттернами, байт в байт как собранный buildEarlyBeaconScript', async () => {
     /*
@@ -55,8 +60,6 @@ describe('module e2e — fixture: disabled-routes (sentry.client.disabledRoutes)
       names.filter((name) => name.endsWith('.js')).map((name) => readFile(join(assets, name), 'utf8')),
     )
 
-    expect(bundles.some((code) => DISABLED_ROUTES.every((pattern) => code.includes(JSON.stringify(pattern))))).toBe(
-      true,
-    )
+    expect(bundles.some((code) => DISABLED_ROUTES.every((pattern) => includesPattern(code, pattern)))).toBe(true)
   })
 })

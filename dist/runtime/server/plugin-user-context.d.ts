@@ -1,2 +1,2 @@
-declare const _default: import("nitropack/types").NitroAppPlugin;
-export default _default;
+import type { NitroAppPlugin } from 'nitro/types';
+export default function userContextPlugin(nitroApp: Parameters<NitroAppPlugin>[0]): void;

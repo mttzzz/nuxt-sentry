@@ -1,4 +1,4 @@
-import { useLogger, defineNuxtModule, createResolver, addServerImports, addTemplate, addServerPlugin, addServerHandler, addPlugin } from '@nuxt/kit';
+import { useLogger, resolvePath, defineNuxtModule, createResolver, getNitroVersion, addServerImports, addTemplate, addNitroPlugin, addServerHandler, addPlugin } from '@nuxt/kit';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { defu } from 'defu';
 import { existsSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { createRouteMatcher } from '../dist/runtime/utils/route-patterns.js';
 import { buildTunnelIngestUrl } from '../dist/runtime/utils/tunnel-ingest-url.js';
 import { readdir, rm } from 'node:fs/promises';
 
-const version = "0.18.1";
+const version = "1.0.0";
 
 function resolveSourcePath(userPath, rootDir, srcDir) {
   let absolute;
@@ -69,12 +69,80 @@ async function removeMapFiles(dir) {
   await Promise.all(maps.map(async (entry) => rm(resolve(dir, entry), { force: true })));
   return maps.length;
 }
-async function stripServerSourcemaps(rootDir) {
-  const removed = await removeMapFiles(resolve(rootDir, ".output", "server"));
+async function stripServerSourcemaps(serverDir) {
+  const removed = await removeMapFiles(resolve(serverDir));
   if (removed > 0) {
     useLogger("sentry").info(`\u0443\u0434\u0430\u043B\u0435\u043D\u043E \u0441\u0435\u0440\u0432\u0435\u0440\u043D\u044B\u0445 sourcemap'\u043E\u0432 \u0438\u0437 .output: ${removed}`);
   }
   return removed;
+}
+
+const MAIN_FILE = "index.mjs";
+const INSTRUMENT_NAME = "instrument.server";
+const INSTRUMENT_FILE = `${INSTRUMENT_NAME}.mjs`;
+const SECOND_ENTRY_BUILDERS = { rolldown: true, rollup: true, bun: true };
+function instrumentEntryPlugin() {
+  return {
+    name: "@mttzzz/nuxt-sentry:instrument-entry",
+    renderChunk(code, chunk) {
+      if (!chunk.isEntry || chunk.fileName === INSTRUMENT_FILE) {
+        return null;
+      }
+      return { code: `import './${INSTRUMENT_FILE}';
+${code}`, map: null };
+    },
+    generateBundle(_options, bundle) {
+      const main = Object.values(bundle).find(
+        (item) => item.type === "chunk" && item.isEntry && item.fileName !== INSTRUMENT_FILE
+      );
+      if (main && main.fileName !== MAIN_FILE) {
+        delete bundle[main.fileName];
+        main.fileName = MAIN_FILE;
+        bundle[MAIN_FILE] = main;
+      }
+    }
+  };
+}
+function addInstrumentEntry(config, instrumentFile) {
+  if (config.builder === "bun") {
+    const { bun } = config;
+    bun.entrypoints = [...bun.entrypoints ?? [], instrumentFile];
+    bun.naming = { ...typeof bun.naming === "object" ? bun.naming : {}, entry: "[name].mjs" };
+    return;
+  }
+  const bundler = config.rolldown ?? config.rollup;
+  if (!bundler) {
+    return;
+  }
+  const main = typeof bundler.input === "string" ? bundler.input : void 0;
+  if (main === void 0) {
+    throw new Error("[nuxt-sentry] \u0432\u0445\u043E\u0434 \u0441\u0431\u043E\u0440\u043A\u0438 Nitro \u2014 \u043D\u0435 \u0441\u0442\u0440\u043E\u043A\u0430: \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0439 \u0432\u0445\u043E\u0434 Sentry \u043D\u0435\u043B\u044C\u0437\u044F");
+  }
+  bundler.input = { index: main, [INSTRUMENT_NAME]: instrumentFile };
+  bundler.output = {
+    ...bundler.output,
+    entryFileNames: (chunk) => chunk.name === INSTRUMENT_NAME ? INSTRUMENT_FILE : MAIN_FILE
+  };
+}
+function setupServerBuild(nuxt, instrumentPath) {
+  nuxt.hook("nitro:init", async (nitro) => {
+    if (process.env.NODE_ENV !== "production") {
+      return;
+    }
+    const instrumentFile = await resolvePath(instrumentPath);
+    const { builder, inlineDynamicImports } = nitro.options;
+    if (typeof builder === "string" && Object.hasOwn(SECOND_ENTRY_BUILDERS, builder) && !inlineDynamicImports) {
+      nitro.options.buildPlugins = [...nitro.options.buildPlugins, instrumentEntryPlugin()];
+      nitro.hooks.hook("build:config", (_nitro, config) => {
+        addInstrumentEntry(config, instrumentFile);
+      });
+    } else {
+      nitro.options.polyfills = [...nitro.options.polyfills, instrumentFile];
+    }
+    nitro.hooks.hook("compiled", async () => {
+      await stripServerSourcemaps(nitro.options.output.serverDir);
+    });
+  });
 }
 
 const DEFAULTS = {
@@ -95,11 +163,21 @@ const module$1 = defineNuxtModule({
   meta: {
     name: "@mttzzz/nuxt-sentry",
     configKey: "sentry",
-    compatibility: { nuxt: "^4.0.0" }
+    /*
+     * Nuxt ≥ 4.7 и Nitro 3: серверный код модуля — плагины Nitro 3 (`nitro3`) и обработчик на `nuxt/server`. Модуль 1.x не
+     * содержит ветки под Nitro 2 (nitropack); проекты на Nitro 2 остаются на 0.x. `server: 'nitro3'` — декларация для слоя
+     * совместимости Nuxt (nitroLegacy): код модуля написан под Nitro 3 и обёртки h3 v1 ему не нужны.
+     */
+    compatibility: { nuxt: ">=4.7.0", server: "nitro3" }
   },
   defaults: {},
   setup(opts, nuxt) {
     const resolver = createResolver(import.meta.url);
+    if (getNitroVersion(nuxt) !== 3) {
+      throw new Error(
+        "[nuxt-sentry] \u043C\u043E\u0434\u0443\u043B\u044C 1.x \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 Nitro 3: \u0434\u043E\u0431\u0430\u0432\u044C\u0442\u0435 `nitro` \u0432 dependencies \u043F\u0440\u043E\u0435\u043A\u0442\u0430 (Nuxt \u2265 4.7 \u0432\u044B\u0431\u0435\u0440\u0435\u0442 Nitro 3 \u043F\u043E package.json). \u041F\u0440\u043E\u0435\u043A\u0442\u0443 \u043D\u0430 Nitro 2 (nitropack) \u043D\u0443\u0436\u0435\u043D @mttzzz/nuxt-sentry 0.x."
+      );
+    }
     addServerImports([
       {
         name: "instrumentPostgresJs",
@@ -155,6 +233,7 @@ const module$1 = defineNuxtModule({
     const tunnelIngestUrl = buildTunnelIngestUrl(resolved.dsn);
     const releaseRaw = process.env.SENTRY_RELEASE?.trim();
     const release = releaseRaw && releaseRaw.length > 0 ? releaseRaw : void 0;
+    const instrumentServer = process.env.NODE_ENV === "production";
     const publicConfig = {
       dsn: resolved.dsn,
       project: resolved.project,
@@ -186,6 +265,9 @@ const module$1 = defineNuxtModule({
         `export const tracePropagationTargets = ${serializeBuildLiteral(resolved.tracePropagationTargets)}`,
         `export const additionalIgnorePatterns = ${serializeBuildLiteral(resolved.additionalIgnorePatterns)}`,
         `export const disabledRoutes = ${serializeBuildLiteral(resolved.client.disabledRoutes)}`,
+        `export const queueTracesSampleRate = ${serializeBuildLiteral(resolved.queueTracesSampleRate)}`,
+        `export const release = ${serializeBuildLiteral(release)}`,
+        `export const instrumentInjected = ${serializeBuildLiteral(instrumentServer)}`,
         ""
       ].join("\n")
     });
@@ -225,20 +307,15 @@ Server-side files (e.g. server/utils/error-filter.ts) need \`~~/server/...\`.`
     nuxt.options.alias["#nuxt-sentry/error-filter"] = errorFilterTpl.dst;
     nuxt.options.alias["#nuxt-sentry/error-enricher"] = errorEnricherTpl.dst;
     nuxt.options.alias["#nuxt-sentry/replay"] = replayTpl.dst;
-    nuxt.options.nitro ??= {};
-    nuxt.options.nitro.alias ??= {};
-    nuxt.options.nitro.alias["#nuxt-sentry/config"] = buildConfigTpl.dst;
-    nuxt.options.nitro.alias["#nuxt-sentry/error-filter"] = errorFilterTpl.dst;
-    nuxt.options.nitro.alias["#nuxt-sentry/error-enricher"] = errorEnricherTpl.dst;
     nuxt.options.routeRules = defu(nuxt.options.routeRules, {
       [resolved.tunnelEndpoint]: { cors: true }
     });
-    addServerPlugin(resolver.resolve("./runtime/server/plugin-capture-errors"));
-    addServerPlugin(resolver.resolve("./runtime/server/plugin-user-context"));
+    addNitroPlugin({ nitro3: resolver.resolve("./runtime/server/plugin-capture-errors") });
+    addNitroPlugin({ nitro3: resolver.resolve("./runtime/server/plugin-user-context") });
     addServerHandler({
       route: resolved.tunnelEndpoint,
       method: "post",
-      handler: resolver.resolve("./runtime/server/tunnel.post")
+      handler: { nuxt: resolver.resolve("./runtime/server/tunnel.post") }
     });
     addPlugin({
       src: resolver.resolve("./runtime/plugin.client"),
@@ -295,60 +372,7 @@ Server-side files (e.g. server/utils/error-filter.ts) need \`~~/server/...\`.`
       );
       nuxt.options.vite.plugins = plugins;
     }
-    nuxt.hook("nitro:init", (nitro) => {
-      if (process.env.NODE_ENV !== "production") {
-        return;
-      }
-      nitro.hooks.hook("compiled", async () => {
-        await stripServerSourcemaps(nuxt.options.rootDir);
-      });
-    });
-    nuxt.hook("nitro:config", (nitroConfig) => {
-      if (process.env.NODE_ENV !== "production") {
-        return;
-      }
-      const instrumentPath = resolver.resolve("./runtime/instrument.server");
-      nitroConfig.rollupConfig ??= {};
-      nitroConfig.rollupConfig.plugins ??= [];
-      const plugins = Array.isArray(nitroConfig.rollupConfig.plugins) ? nitroConfig.rollupConfig.plugins : [nitroConfig.rollupConfig.plugins];
-      const instrumentReplacements = {
-        __NUXT_SENTRY_DSN__: serializeBuildLiteral(resolved.dsn),
-        __NUXT_SENTRY_CACHE_PREFIX__: serializeBuildLiteral(resolved.cachePrefix),
-        __NUXT_SENTRY_TRACES_SAMPLE_RATE__: serializeBuildLiteral(resolved.tracesSampleRate),
-        __NUXT_SENTRY_QUEUE_TRACES_SAMPLE_RATE__: serializeBuildLiteral(resolved.queueTracesSampleRate),
-        __NUXT_SENTRY_IGNORED_ROUTES__: serializeBuildLiteral(resolved.ignoredRoutes),
-        /*
-         * Если release не задан — placeholder резолвится в `undefined` literal,
-         * Sentry.init({ release: undefined }) валидно — SDK пропускает поле.
-         */
-        __NUXT_SENTRY_RELEASE__: serializeBuildLiteral(release)
-      };
-      plugins.push({
-        name: "@mttzzz/nuxt-sentry:instrument-injection",
-        buildStart() {
-          this.emitFile({
-            type: "chunk",
-            id: instrumentPath,
-            fileName: "instrument.server.mjs"
-          });
-        },
-        renderChunk(code, chunk) {
-          if (chunk.fileName === "instrument.server.mjs") {
-            let replaced = code;
-            for (const [token, value] of Object.entries(instrumentReplacements)) {
-              replaced = replaced.replaceAll(token, value);
-            }
-            return { code: replaced, map: null };
-          }
-          if (!chunk.isEntry) {
-            return null;
-          }
-          return { code: `import './instrument.server.mjs';
-${code}`, map: null };
-        }
-      });
-      nitroConfig.rollupConfig.plugins = plugins;
-    });
+    setupServerBuild(nuxt, resolver.resolve("./runtime/instrument.server"));
   }
 });
 

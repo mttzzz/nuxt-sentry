@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 
 import { buildSentryReport } from '../../src/runtime/utils/sentry-report'
 
-function makeEvent(url: string, method: string, headers: Record<string, string> = {}) {
-  return { node: { req: { url, method, headers } } } as never
+/* Событие запроса Nitro 3 (h3 v2): веб-стандартный Request и разобранный URL. */
+function makeEvent(path: string, method: string, headers: Record<string, string> = {}) {
+  const url = new URL(path, 'http://localhost:3000')
+  return { req: new Request(url, { method, headers }), url }
 }
 
 describe('buildSentryReport', () => {
@@ -36,6 +38,15 @@ describe('buildSentryReport', () => {
     })
     expect(String(result.extra.headers)).not.toContain('abc.def')
     expect(String(result.extra.headers)).not.toContain('client-token')
+  })
+
+  it('url — путь без хоста и без query (секреты из ?token= не попадают в extra); без `url` события путь берётся из абсолютного req.url', () => {
+    const withQuery = buildSentryReport({ message: 'x' }, makeEvent('/api/x?token=abc&y=1', 'GET'))
+    expect(withQuery.extra.url).toBe('/api/x')
+    expect(JSON.stringify(withQuery.extra)).not.toContain('abc')
+
+    const { req } = makeEvent('/api/z?q=1', 'GET')
+    expect(buildSentryReport({ message: 'x' }, { req }).extra.url).toBe('/api/z')
   })
 
   it('без event — defaults Unknown URL/Method', () => {

@@ -76,19 +76,22 @@ export interface ModuleOptions {
    * Path к модулю с default export-функцией:
    *   filter(error) → boolean — return false → событие НЕ шлётся в Sentry.
    *
-   * Use case: project-specific skip-патерны ("Cannot find static asset", etc).
+   * Use case: project-specific skip-паттерны (штатные 503 на время обновления кластера и т. п.).
    * Если не задано — все non-4xx ошибки идут в Sentry (default-фильтрация 4xx работает всегда).
+   * Ошибка приходит из хука `error` Nitro 3 как есть: h3 v2 `HTTPError` (поля `status`/`statusText`, а у неожиданных
+   * ошибок — обёртка `unhandled: true` с исходной ошибкой в `cause`).
    *
-   * Пример: errorReportFilter: '~/server/utils/error-filter'
+   * Пример: errorReportFilter: '~~/server/utils/error-filter'
    */
   errorReportFilter?: string
   /*
    * Path к модулю с default export-функцией:
    *   enricher(error, event) → { extra?, tags? } — merge'ится поверх default
    *   buildSentryReport (url/method/headers/cause/appData).
+   *   `event` — событие запроса Nitro 3 (h3 v2: `event.req` — Request, `event.url`, `event.context`), без `event.node`.
    *
    * Use case: project-specific дополнительный контекст для Sentry-issue.
-   * Пример: errorReportEnricher: '~/server/utils/error-enricher'
+   * Пример: errorReportEnricher: '~~/server/utils/error-enricher'
    */
   errorReportEnricher?: string
 }

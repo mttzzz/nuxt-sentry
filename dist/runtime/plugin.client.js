@@ -26,7 +26,7 @@ export default defineNuxtPlugin(async (nuxtApp) => {
       release: config.release,
       tunnel: config.tunnelEndpoint,
       enabled: shouldEnableClientSentry({
-        // oxlint-disable-next-line typescript/no-unsafe-assignment, typescript/no-unsafe-member-access -- import.meta.env is virtual module, typed as error but safe at runtime
+        // oxlint-disable-next-line typescript/no-unsafe-assignment -- import.meta.env is virtual module, typed as error but safe at runtime
         isProd: import.meta.env.PROD,
         hostname: globalThis.location.hostname,
         excludeLocalhost: config.excludeLocalhostInProd

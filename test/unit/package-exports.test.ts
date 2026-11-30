@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it, vi } from 'vitest'
 
-/* Кроме Nitro ничего не мокаем: nitropack/runtime живёт только внутри сборки Nitro. */
-vi.mock('nitropack/runtime', () => ({ defineTask: (task: unknown) => task }))
+/* Кроме Nitro ничего не мокаем: nitro/task живёт только внутри сборки Nitro. */
+vi.mock('nitro/task', () => ({ defineTask: (task: unknown) => task }))
 
 /*
  * Публичные subpath-экспорты пакета глазами потребителя: ai.pushka.biz импортировал `@mttzzz/nuxt-sentry/task` в своём

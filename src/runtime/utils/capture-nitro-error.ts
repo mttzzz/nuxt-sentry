@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/bun'
 
-import { buildSentryReport } from './sentry-report'
+import { type ReportEvent, buildSentryReport } from './sentry-report'
 
 /*
  * Pure handler для nitro error-hook — форвардит ошибку в Sentry.
@@ -9,25 +9,21 @@ import { buildSentryReport } from './sentry-report'
  * ошибки хендлеров внутри request-pipeline и сам конвертит в 500 + лог
  * `[request error] [unhandled]`. Без явного хука 5xx из server/api/* в Sentry не доходят.
  *
- * Default-фильтрация: 4xx (createError H3Error 401/403/404/422) — ожидаемые
+ * Default-фильтрация: 4xx (createError HTTPError 401/403/404/422) — ожидаемые
  * user-facing ошибки, в Sentry не шлём, иначе шум.
  *
  * Расширения через options:
  *   - filter(error)  → return false → событие пропускается (после 4xx-skip).
- *     Use case: ai's "Cannot find static asset" skip.
+ *     Use case: project-specific skip-паттерны.
  *   - enricher(error, event) → { extra?, tags? } merge'ится поверх default
  *     buildSentryReport (url/method/headers/cause/appData).
  *     Use case: project-specific дополнительный контекст.
+ *   Оба получают ошибку и событие ровно такими, какими их отдал хук `error` Nitro 3.
  */
 
-/* Структурное подмножество nitro CapturedErrorContext (event?: H3Event): headers у IncomingMessage —
-   IncomingHttpHeaders, значения string | string[] | undefined. */
+/* Структурное подмножество CapturedErrorContext Nitro 3 (`event?: HTTPEvent`, `tags?: string[]`). */
 interface NitroErrorContext {
-  event?: {
-    path?: string
-    method?: string
-    node?: { req?: { url?: string; method?: string; headers?: Record<string, string | string[] | undefined> } }
-  }
+  event?: ReportEvent
 }
 
 export interface CaptureNitroErrorOptions {
@@ -35,24 +31,34 @@ export interface CaptureNitroErrorOptions {
   enricher?: (error: unknown, event?: unknown) => { extra?: Record<string, unknown>; tags?: Record<string, string> }
 }
 
+/* Статус у h3 v2 лежит в `status`, а `statusCode` остался геттером-алиасом: читаем оба. */
 function getStatusCode(error: unknown): number | undefined {
-  if (typeof error === 'object' && error !== null && 'statusCode' in error) {
-    const value = (error as { statusCode?: unknown }).statusCode
-    if (typeof value === 'number') {
-      return value
-    }
+  if (typeof error !== 'object' || error === null) {
+    return undefined
+  }
+  if ('status' in error && typeof error.status === 'number') {
+    return error.status
+  }
+  if ('statusCode' in error && typeof error.statusCode === 'number') {
+    return error.statusCode
   }
   return undefined
 }
 
-function getErrorMessage(error: unknown): string | undefined {
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const value = (error as { message?: unknown }).message
-    if (typeof value === 'string') {
-      return value
-    }
+/*
+ * Неожиданную ошибку обработчика h3 v2 оборачивает в `HTTPError { unhandled: true, cause: <исходная ошибка> }`:
+ * тот же стек и сообщение, но тип `HTTPError`. В Sentry уходит исходная — её настоящий тип (TypeError, а не HTTPError) и
+ * её собственная цепочка cause; обёртка с копией стека дала бы второе исключение в цепочке. Намеренно брошенный
+ * `createError(...)` (без `unhandled`) остаётся как есть.
+ */
+function unwrapUnhandled(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null) {
+    return error
   }
-  return undefined
+  if ('unhandled' in error && error.unhandled === true && 'cause' in error && error.cause instanceof Error) {
+    return error.cause
+  }
+  return error
 }
 
 export function captureNitroError(
@@ -65,38 +71,16 @@ export function captureNitroError(
     return
   }
 
-  /*
-   * Nuxt бросает 'Cannot find static asset ...' на любой 404 для /_nuxt/* или
-   * /public/*. У продакшна это шум от stale-hash в браузерах после деплоя —
-   * не actionable, в Sentry не репортим. Skip применяется ко всем проектам.
-   */
-  const message = getErrorMessage(error)
-  if (message?.includes('Cannot find static asset')) {
-    return
-  }
-
   const { filter, enricher } = options ?? {}
   if (filter !== undefined && !filter(error)) {
     return
   }
 
-  const errorLike = (typeof error === 'object' && error !== null ? error : {}) as Parameters<
+  const reported = unwrapUnhandled(error)
+  const errorLike = (typeof reported === 'object' && reported !== null ? reported : {}) as Parameters<
     typeof buildSentryReport
   >[0]
-  const baseReport = buildSentryReport(errorLike, context.event as never)
-
-  /*
-   * Backwards compat: if event only has the simple { path, method } shape
-   * (old NitroErrorContext before H3Event was supported), override the
-   * 'Unknown URL' / 'Unknown Method' fallbacks from buildSentryReport.
-   */
-  const { event } = context
-  if (event?.path !== undefined) {
-    baseReport.extra.url = event.path
-  }
-  if (event?.method !== undefined) {
-    baseReport.extra.method = event.method
-  }
+  const baseReport = buildSentryReport(errorLike, context.event)
 
   const enrichment = enricher?.(error, context.event) ?? {}
   const extras = { ...baseReport.extra, ...enrichment.extra }
@@ -108,7 +92,7 @@ export function captureNitroError(
     if (tagKeys.length > 0) {
       scope.setTags(tags)
     }
-    Sentry.captureException(error, {
+    Sentry.captureException(reported, {
       mechanism: { handled: false, type: 'nitro' },
     })
   })

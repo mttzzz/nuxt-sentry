@@ -12,8 +12,8 @@ const mocks = vi.hoisted(() => {
   }
 })
 
-/* Модуль nitropack/runtime тянет #nitro-internal-virtual/storage — только в nitro-бандле. */
-vi.mock('nitropack/runtime', () => ({ defineTask: mocks.defineTask }))
+/* Модуль nitro/task тянет #nitro/virtual/tasks — только в nitro-бандле. */
+vi.mock('nitro/task', () => ({ defineTask: mocks.defineTask }))
 vi.mock('@sentry/bun', () => ({
   startNewTrace: mocks.startNewTrace,
   startSpan: mocks.startSpan,

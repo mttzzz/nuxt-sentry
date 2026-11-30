@@ -2,10 +2,21 @@ import { redactHeaders } from "./redact-headers.js";
 function isRecord(value) {
   return typeof value === "object" && value !== null;
 }
+function requestPath(event) {
+  const raw = event.url ?? event.req?.url;
+  if (raw === void 0) {
+    return void 0;
+  }
+  try {
+    return new URL(raw, "http://localhost").pathname;
+  } catch {
+    return String(raw);
+  }
+}
 export function buildSentryReport(error, event) {
-  const url = event?.node?.req?.url ?? "Unknown URL";
-  const method = event?.node?.req?.method ?? "Unknown Method";
-  const headers = event?.node?.req?.headers ? JSON.stringify(redactHeaders(event.node.req.headers)) : "No headers";
+  const url = (event && requestPath(event)) ?? "Unknown URL";
+  const method = event?.req?.method ?? "Unknown Method";
+  const headers = event?.req?.headers ? JSON.stringify(redactHeaders(Object.fromEntries(event.req.headers))) : "No headers";
   const extra = { url, method, headers };
   if (isRecord(error.data)) {
     extra.appData = error.data;

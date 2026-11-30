@@ -1,5 +1,5 @@
-import { defineEventHandler } from 'h3'
+import { defineHandler } from 'nuxt/server'
 
-export default defineEventHandler(() => {
+export default defineHandler(() => {
   throw new Error('fixture-default: triggered unhandled')
 })

@@ -5,11 +5,11 @@ import { resolve as resolvePath } from 'node:path'
 import { useLogger } from '@nuxt/kit'
 
 /*
- * Серверные карты — `.output/server` после сборки Nitro. Карты нужны Sentry на загрузке, а не рантайму: под стартует без
+ * Серверные карты — `.output/server` после сборки Nitro (Rolldown, Rollup или Bun). Карты нужны Sentry на загрузке, а не рантайму: под стартует без
  * `--enable-source-maps`, остаются они только мёртвым грузом — в реестр каждым деплоем уезжают десятки МБ (у ai.pushka.biz
  * 51 MB из 178 MB слоя `.output`, пуш слоёв и есть главная статья времени деплоя; замер 13.08: 28–260 s).
  *
- * Плагин загрузки карт Sentry (`@sentry/vite-plugin`) здесь не участвует: это бандл Nitro (Rollup), а не Vite. Клиентские
+ * Плагин загрузки карт Sentry (`@sentry/vite-plugin`) здесь не участвует: это бандл Nitro, а не Vite. Клиентские
  * карты (`.output/public`, до 0.16.0 их чистил хук `nitro:build:public-assets`) убирает сам плагин опцией
  * `sourcemaps.deleteSourcemapsAfterUpload`: карта не пишется в выходной каталог Vite вовсе — см. module.ts.
  *
@@ -29,9 +29,9 @@ async function removeMapFiles(dir: string): Promise<number> {
   return maps.length
 }
 
-/* Серверные карты: `.output/server` после сборки Nitro (hook `compiled`). */
-export async function stripServerSourcemaps(rootDir: string): Promise<number> {
-  const removed = await removeMapFiles(resolvePath(rootDir, '.output', 'server'))
+/* Серверные карты: каталог сервера основной сборки Nitro (`nitro.options.output.serverDir`, по умолчанию `.output/server`) после hook `compiled`. */
+export async function stripServerSourcemaps(serverDir: string): Promise<number> {
+  const removed = await removeMapFiles(resolvePath(serverDir))
   if (removed > 0) {
     useLogger('sentry').info(`удалено серверных sourcemap'ов из .output: ${removed}`)
   }
