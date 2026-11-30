@@ -5,7 +5,7 @@
     "nuxt": ">=4.7.0",
     "server": "nitro3"
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "builder": {
     "@nuxt/module-builder": "1.0.2",
     "unbuild": "unknown"

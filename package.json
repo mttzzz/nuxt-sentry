@@ -1,9 +1,12 @@
 {
   "name": "@mttzzz/nuxt-sentry",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Nuxt 4.7+ module for Nitro v3 (nitro, not nitropack): shared Sentry boilerplate (Bun server init, client init, nitro error capture, tunnel, portable postgres-js instrumentation)",
   "license": "MIT",
   "repository": "github:mttzzz/nuxt-sentry",
+  "bin": {
+    "nuxt-sentry-upload": "./dist/runtime/sourcemap-upload-cli.js"
+  },
   "workspaces": [
     "playground"
   ],
@@ -79,7 +82,7 @@
     "@sentry/bun": "^11.14.0",
     "@sentry/core": "^11.14.0",
     "@sentry/replay": "^11.14.0",
-    "@sentry/vite-plugin": "^11.14.0",
+    "@sentry/vite-plugin": "^11.15.0",
     "@sentry/vue": "^11.14.0",
     "@types/node": "25.7.0",
     "acorn": "^8.16.0",
@@ -98,7 +101,7 @@
     "@sentry/bun": "^11.10.0",
     "@sentry/core": "^11.10.0",
     "@sentry/replay": "^11.10.0",
-    "@sentry/vite-plugin": "^11.12.0",
+    "@sentry/vite-plugin": "^11.15.0",
     "@sentry/vue": "^11.10.0",
     "bull": "^4.0.0",
     "nitro": ">=3.0.0-0",
