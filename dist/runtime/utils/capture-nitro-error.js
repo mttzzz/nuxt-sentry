@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/bun";
+import { isUnhandledHandlerError } from "./handler-error.js";
 import { buildSentryReport } from "./sentry-report.js";
 function getStatusCode(error) {
   if (typeof error !== "object" || error === null) {
@@ -13,10 +14,7 @@ function getStatusCode(error) {
   return void 0;
 }
 function unwrapUnhandled(error) {
-  if (typeof error !== "object" || error === null) {
-    return error;
-  }
-  if ("unhandled" in error && error.unhandled === true && "cause" in error && error.cause instanceof Error) {
+  if (isUnhandledHandlerError(error) && error.cause instanceof Error) {
     return error.cause;
   }
   return error;

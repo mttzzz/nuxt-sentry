@@ -1,8 +1,8 @@
 import * as Sentry from '@sentry/bun'
 import type { BunOptions } from '@sentry/bun'
-import type { Event, Integration } from '@sentry/core'
+import type { Event, EventHint, Integration } from '@sentry/core'
 
-import { isNoiseEvent, normalizeConsoleEvent, normalizeMessageEvent } from './before-send'
+import { isHandlerErrorConsoleEcho, isNoiseEvent, normalizeConsoleEvent, normalizeMessageEvent } from './before-send'
 import { DATA_COLLECTION } from './data-collection'
 import { otelEventTraceIntegration } from './otel-event-trace'
 import { createTracesSampler } from './traces-sampler'
@@ -96,11 +96,14 @@ export function buildServerIntegrations(defaults: Integration[], cachePrefix: st
   ]
 }
 
-/* Дропаем anonymous-recursion/extension шум (под catch-all message-ignoreErrors его не ловит), затем
-   нормализуем console-события (читаемый заголовок + culprit на реальном вызывающем) и прямые
-   captureMessage (заголовок — текст сообщения, а не функция кадра). */
-function serverBeforeSend<T extends Event>(event: T): T | null {
-  return isNoiseEvent(event) ? null : normalizeMessageEvent(normalizeConsoleEvent(event))
+/* Дропаем anonymous-recursion/extension шум (под catch-all message-ignoreErrors его не ловит) и консольное эхо
+   необработанной ошибки h3 (ту же ошибку шлёт хук `error` Nitro), затем нормализуем console-события (читаемый
+   заголовок + culprit на реальном вызывающем) и прямые captureMessage (заголовок — текст сообщения, а не функция кадра). */
+function serverBeforeSend<T extends Event>(event: T, hint: EventHint): T | null {
+  if (isNoiseEvent(event) || isHandlerErrorConsoleEcho(event, hint)) {
+    return null
+  }
+  return normalizeMessageEvent(normalizeConsoleEvent(event))
 }
 
 /* `enableRuntimeChannelInjection` читает NodeClient: его создаёт `Sentry.init` Bun-SDK (через init из `@sentry/node`);

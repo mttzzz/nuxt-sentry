@@ -269,6 +269,31 @@ describe.each(['rolldown', 'bun'])('серверная сборка Nitro 3, с�
     expect(event.extra).toMatchObject({ url: '/api/__throw', method: 'GET' })
     expect(event.user?.ip_address).toBe('203.0.113.50')
     expect(JSON.stringify(event)).not.toContain('hush')
+
+    /*
+     * Сам h3 v2 печатает необработанную ошибку в консоль, и captureConsoleIntegration заводил из этой строки второе событие
+     * (две issue на одну 5xx). Два круга через приёмник: ко второму любое второе событие этой ошибки уже дошло.
+     */
+    await drain()
+    await drain()
+    const ofThrow = events.filter((candidate) => JSON.stringify(candidate.exception).includes('playground __throw'))
+    expect(ofThrow).toHaveLength(1)
+    expect(ofThrow[0]?.tags).toMatchObject({ source: 'nitro-error-hook' })
+  })
+
+  it('console.error(new Error) из обработчика по-прежнему даёт событие: снимается только эхо необработанной ошибки h3', async () => {
+    const response = await fetch(`${base}/api/__console-error`)
+    expect(response.status).toBe(200)
+    const event = await waitFor(
+      () =>
+        events.find((candidate) =>
+          candidate.exception?.values?.some((value) => value.value === 'playground console boom'),
+        ),
+      'событие console.error',
+      log,
+    )
+    expect(event.exception?.values?.[0]?.mechanism).toMatchObject({ type: 'auto.core.capture_console' })
+    expect(event.tags?.source).not.toBe('nitro-error-hook')
   })
 
   it('4xx (403 из обработчика) в Sentry не уходит', async () => {

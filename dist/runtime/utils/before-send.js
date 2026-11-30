@@ -1,4 +1,5 @@
 import { isChunkReloadBlockedEvent } from "./chunk-reload-report.js";
+import { isUnhandledHandlerError } from "./handler-error.js";
 const EXTENSION_PROTOCOL = /^(?:chrome|moz|safari(?:-web)?)-extension:\/\//u;
 const URL_SEARCH_OR_HASH = /[?#].*$/su;
 function isNoiseFrame(filename, documentUrl) {
@@ -17,6 +18,9 @@ export function isNoiseEvent(event) {
 const CONSOLE_MECHANISM = "auto.core.capture_console";
 function isConsoleEvent(event) {
   return event.logger === "console" || event.exception?.values?.some((value) => value.mechanism?.type === CONSOLE_MECHANISM) === true;
+}
+export function isHandlerErrorConsoleEcho(event, hint) {
+  return isConsoleEvent(event) && isUnhandledHandlerError(hint?.originalException);
 }
 const NON_APP_FRAME_FUNCTIONS = {
   output: true,
