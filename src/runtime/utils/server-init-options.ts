@@ -1,17 +1,16 @@
 import * as Sentry from '@sentry/bun'
 import type { BunOptions } from '@sentry/bun'
-import type { Event, Integration } from '@sentry/core'
+import type { Event, EventHint, Integration } from '@sentry/core'
 
-import { isNoiseEvent, normalizeConsoleEvent, normalizeMessageEvent } from './before-send'
+import { isHandlerErrorConsoleEcho, isNoiseEvent, normalizeConsoleEvent, normalizeMessageEvent } from './before-send'
 import { DATA_COLLECTION } from './data-collection'
 import { otelEventTraceIntegration } from './otel-event-trace'
 import { createTracesSampler } from './traces-sampler'
 
 /*
  * Опции серверного `Sentry.init` — отдельной чистой функцией, чтобы итоговую конфигурацию можно было
- * поднять в тесте настоящим SDK (instrument.server.ts — top-level чанк с побочным эффектом, импортировать
- * его нельзя). Build-time плейсхолдеры подставляет renderChunk только в коде самого instrument-чанка:
- * сюда значения приходят аргументами.
+ * поднять в тесте настоящим SDK (instrument.server.ts — модуль с побочным эффектом, который читает build-time конфиг
+ * из виртуального `#nuxt-sentry/config`, импортировать его нельзя): сюда значения приходят аргументами.
  *
  * Мониторинг на Sentry 11 остаётся таким, каким был на 10.x. Что 11 включает сам и что здесь возвращено:
  *   - тела запросов                      → DATA_COLLECTION.httpBodies: [] и maxRequestBodySize: 'none' у обеих
@@ -97,11 +96,14 @@ export function buildServerIntegrations(defaults: Integration[], cachePrefix: st
   ]
 }
 
-/* Дропаем anonymous-recursion/extension шум (под catch-all message-ignoreErrors его не ловит), затем
-   нормализуем console-события (читаемый заголовок + culprit на реальном вызывающем) и прямые
-   captureMessage (заголовок — текст сообщения, а не функция кадра). */
-function serverBeforeSend<T extends Event>(event: T): T | null {
-  return isNoiseEvent(event) ? null : normalizeMessageEvent(normalizeConsoleEvent(event))
+/* Дропаем anonymous-recursion/extension шум (под catch-all message-ignoreErrors его не ловит) и консольное эхо
+   необработанной ошибки h3 (ту же ошибку шлёт хук `error` Nitro), затем нормализуем console-события (читаемый
+   заголовок + culprit на реальном вызывающем) и прямые captureMessage (заголовок — текст сообщения, а не функция кадра). */
+function serverBeforeSend<T extends Event>(event: T, hint: EventHint): T | null {
+  if (isNoiseEvent(event) || isHandlerErrorConsoleEcho(event, hint)) {
+    return null
+  }
+  return normalizeMessageEvent(normalizeConsoleEvent(event))
 }
 
 /* `enableRuntimeChannelInjection` читает NodeClient: его создаёт `Sentry.init` Bun-SDK (через init из `@sentry/node`);

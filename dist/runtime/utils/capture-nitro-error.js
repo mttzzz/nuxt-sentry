@@ -1,45 +1,36 @@
 import * as Sentry from "@sentry/bun";
+import { isUnhandledHandlerError } from "./handler-error.js";
 import { buildSentryReport } from "./sentry-report.js";
 function getStatusCode(error) {
-  if (typeof error === "object" && error !== null && "statusCode" in error) {
-    const value = error.statusCode;
-    if (typeof value === "number") {
-      return value;
-    }
+  if (typeof error !== "object" || error === null) {
+    return void 0;
+  }
+  if ("status" in error && typeof error.status === "number") {
+    return error.status;
+  }
+  if ("statusCode" in error && typeof error.statusCode === "number") {
+    return error.statusCode;
   }
   return void 0;
 }
-function getErrorMessage(error) {
-  if (typeof error === "object" && error !== null && "message" in error) {
-    const value = error.message;
-    if (typeof value === "string") {
-      return value;
-    }
+function unwrapUnhandled(error) {
+  if (isUnhandledHandlerError(error) && error.cause instanceof Error) {
+    return error.cause;
   }
-  return void 0;
+  return error;
 }
 export function captureNitroError(error, context, options) {
   const statusCode = getStatusCode(error);
   if (statusCode !== void 0 && statusCode >= 400 && statusCode < 500) {
     return;
   }
-  const message = getErrorMessage(error);
-  if (message?.includes("Cannot find static asset")) {
-    return;
-  }
   const { filter, enricher } = options ?? {};
   if (filter !== void 0 && !filter(error)) {
     return;
   }
-  const errorLike = typeof error === "object" && error !== null ? error : {};
+  const reported = unwrapUnhandled(error);
+  const errorLike = typeof reported === "object" && reported !== null ? reported : {};
   const baseReport = buildSentryReport(errorLike, context.event);
-  const { event } = context;
-  if (event?.path !== void 0) {
-    baseReport.extra.url = event.path;
-  }
-  if (event?.method !== void 0) {
-    baseReport.extra.method = event.method;
-  }
   const enrichment = enricher?.(error, context.event) ?? {};
   const extras = { ...baseReport.extra, ...enrichment.extra };
   const tags = { ...baseReport.tags, ...enrichment.tags };
@@ -49,7 +40,7 @@ export function captureNitroError(error, context, options) {
     if (tagKeys.length > 0) {
       scope.setTags(tags);
     }
-    Sentry.captureException(error, {
+    Sentry.captureException(reported, {
       mechanism: { handled: false, type: "nitro" }
     });
   });

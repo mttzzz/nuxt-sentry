@@ -2,9 +2,10 @@
   "name": "@mttzzz/nuxt-sentry",
   "configKey": "sentry",
   "compatibility": {
-    "nuxt": "^4.0.0"
+    "nuxt": ">=4.7.0",
+    "server": "nitro3"
   },
-  "version": "0.18.1",
+  "version": "1.1.0",
   "builder": {
     "@nuxt/module-builder": "1.0.2",
     "unbuild": "unknown"

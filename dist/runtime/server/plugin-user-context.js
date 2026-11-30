@@ -1,8 +1,8 @@
 import * as Sentry from "@sentry/bun";
-import { getRequestIP } from "h3";
-import { defineNitroPlugin } from "nitropack/runtime";
-export default defineNitroPlugin((nitroApp) => {
-  nitroApp.hooks.hook("request", (event) => {
+import { getRequestIP } from "nuxt/server";
+export default function userContextPlugin(nitroApp) {
+  nitroApp.hooks.hook("request", (hookEvent) => {
+    const event = hookEvent;
     const user = event.context.user;
     const ip = getRequestIP(event, { xForwardedFor: true }) ?? void 0;
     if (user?.id) {
@@ -16,7 +16,7 @@ export default defineNitroPlugin((nitroApp) => {
       Sentry.setUser({ ip_address: ip });
     }
   });
-  nitroApp.hooks.hook("afterResponse", () => {
+  nitroApp.hooks.hook("response", () => {
     Sentry.setUser(null);
   });
-});
+}

@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/bun'
-import { defineTask } from 'nitropack/runtime'
+import { defineTask } from 'nitro/task'
 
 import { type Logger, createLogger } from './logger'
 
@@ -87,8 +87,8 @@ const defaultSentry: SentryRuntime = {
 }
 
 /*
- * Обёртка над Nitro defineTask. defineTask импортится явно из 'nitropack/runtime'
- * (тот же путь, что pkg уже использует для defineNitroPlugin в plugin-capture-errors).
+ * Обёртка над Nitro defineTask. defineTask импортится явно из 'nitro/task' (Nitro 3; `nitro` — peer-зависимость модуля).
+ * Задача лежит в `server/tasks/<имя>.ts`: `export default defineSentryTask({ ... })`.
  * Logger автоматически создан с тегом `task:<meta.name>` и приходит первым аргументом в run.
  */
 export function defineSentryTask<R extends Record<string, unknown>>(opts: {

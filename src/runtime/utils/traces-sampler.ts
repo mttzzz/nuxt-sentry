@@ -11,9 +11,8 @@
  *   3. путь из ignoredRoutes                            → 0;
  *   4. всё остальное                                    → tracesSampleRate.
  *
- * Фабрика чистая: rate'ы и ignoredRoutes приходят аргументами из instrument.server.ts.
- * Build-time плейсхолдеры подставляет renderChunk только в коде самого instrument-чанка,
- * поэтому в этом файле им не место.
+ * Фабрика чистая: rate'ы и ignoredRoutes приходят аргументами из instrument.server.ts, которое читает их из
+ * `#nuxt-sentry/config`, поэтому в этом файле виртуальным модулям не место.
  */
 
 export interface TracesSamplerOptions {

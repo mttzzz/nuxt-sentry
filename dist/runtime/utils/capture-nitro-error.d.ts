@@ -1,15 +1,6 @@
+import { type ReportEvent } from './sentry-report.js';
 interface NitroErrorContext {
-    event?: {
-        path?: string;
-        method?: string;
-        node?: {
-            req?: {
-                url?: string;
-                method?: string;
-                headers?: Record<string, string | string[] | undefined>;
-            };
-        };
-    };
+    event?: ReportEvent;
 }
 export interface CaptureNitroErrorOptions {
     filter?: (error: unknown) => boolean;

@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it, vi } from 'vitest'
 
-/* Кроме Nitro ничего не мокаем: nitropack/runtime живёт только внутри сборки Nitro. */
-vi.mock('nitropack/runtime', () => ({ defineTask: (task: unknown) => task }))
+/* Кроме Nitro ничего не мокаем: nitro/task живёт только внутри сборки Nitro. */
+vi.mock('nitro/task', () => ({ defineTask: (task: unknown) => task }))
 
 /*
  * Публичные subpath-экспорты пакета глазами потребителя: ai.pushka.biz импортировал `@mttzzz/nuxt-sentry/task` в своём
@@ -18,7 +18,10 @@ interface ExportEntry {
 }
 
 const ROOT = new URL('../../', import.meta.url)
-const pkg = JSON.parse(readFileSync(new URL('package.json', ROOT), 'utf8')) as { exports: Record<string, ExportEntry> }
+const pkg = JSON.parse(readFileSync(new URL('package.json', ROOT), 'utf8')) as {
+  exports: Record<string, ExportEntry>
+  bin: Record<string, string>
+}
 
 describe('subpath-экспорты пакета: закоммиченный dist', () => {
   it.each(Object.entries(pkg.exports))('%s: types и import указывают на существующие файлы', (_subpath, entry) => {
@@ -51,5 +54,36 @@ describe('subpath-экспорты пакета: закоммиченный dist
       },
     })
     expect(outcome).toEqual({ result: 'success', synced: 1 })
+  })
+})
+
+/*
+ * Загрузчик карт для режима отдельной загрузки (SENTRY_DEFERRED_UPLOAD_FILE): шаблон деплоя и ручной перезапуск зовут bin
+ * `nuxt-sentry-upload`, а модуль запускает тот же файл из dist по пути, который сам вычисляет. Если пути разошлись,
+ * загрузка тихо не стартует, поэтому согласованность проверяется на закоммиченном dist.
+ */
+describe('bin nuxt-sentry-upload: закоммиченный dist', () => {
+  const binPath = pkg.bin['nuxt-sentry-upload']
+
+  it('указывает на существующий файл с shebang и точкой входа без TS', () => {
+    expect(binPath).toBeDefined()
+    const file = new URL(binPath ?? '', ROOT)
+    expect(existsSync(file)).toBe(true)
+    expect(readFileSync(file, 'utf8').startsWith('#!/usr/bin/env node\n')).toBe(true)
+    expect(binPath).toMatch(/\.js$/u)
+  })
+
+  it('библиотека, которую он импортирует, лежит рядом', () => {
+    const cli = readFileSync(new URL(binPath ?? '', ROOT), 'utf8')
+    const imported = /from '\.\/(sourcemap-upload\.js)'/u.exec(cli)?.[1]
+    expect(imported).toBe('sourcemap-upload.js')
+    expect(existsSync(new URL(`dist/runtime/${imported ?? ''}`, ROOT))).toBe(true)
+  })
+
+  it('module.mjs запускает тот же файл: путь из resolver.resolve совпадает с bin', () => {
+    const moduleSource = readFileSync(new URL('dist/module.mjs', ROOT), 'utf8')
+    const relative = /uploaderFile: resolver\.resolve\("(\.\/runtime\/[^"]+)"\)/u.exec(moduleSource)?.[1]
+    expect(relative).toBeDefined()
+    expect(new URL(relative ?? '', new URL('dist/', ROOT)).href).toBe(new URL(binPath ?? '', ROOT).href)
   })
 })

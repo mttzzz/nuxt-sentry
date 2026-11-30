@@ -1,14 +1,4 @@
-declare const _default: import("h3").EventHandler<import("h3").EventHandlerRequest, Promise<{
+declare const _default: import("nuxt/server").EventHandler<Promise<import("../utils/tunnel-forward.js").TunnelForwardResult | {
     error: string;
-    status?: undefined;
-    tunnelError?: undefined;
-} | {
-    status: number;
-    error?: undefined;
-    tunnelError?: undefined;
-} | {
-    status: number;
-    tunnelError: boolean;
-    error?: undefined;
 } | null>>;
 export default _default;

@@ -155,19 +155,12 @@ const app = Bun.serve({
   port: 0,
   async fetch(request) {
     const url = new URL(request.url)
-    const headers = Object.fromEntries(request.headers.entries())
     if (url.pathname === '/echo') {
       await request.text()
       await callExternal(`http://127.0.0.1:${String(externalService.port)}`)
       /* Ровно то, что делает plugin-user-context.ts на запросе. */
       Sentry.setUser({ id: 'u1', email: 'u1@example.com', username: 'user one', ip_address: '203.0.113.9' })
-      captureNitroError(new Error('boom-nitro'), {
-        event: {
-          path: url.pathname,
-          method: request.method,
-          node: { req: { url: url.pathname, method: request.method, headers } },
-        },
-      })
+      captureNitroError(new Error('boom-nitro'), { event: { req: request, url } })
       return new Response('error', { status: 500 })
     }
     if (url.pathname === '/throw') {

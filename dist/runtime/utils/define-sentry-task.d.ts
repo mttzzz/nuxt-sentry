@@ -36,5 +36,5 @@ export declare function defineSentryTask<R extends Record<string, unknown>>(opts
     run: (ctx: {
         logger: Logger;
     }) => Promise<R>;
-}): import("nitropack/types").Task<"error" | "success">;
+}): import("nitro/types").Task<"error" | "success">;
 export {};

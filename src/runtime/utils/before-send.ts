@@ -1,6 +1,7 @@
-import type { Event, StackFrame } from '@sentry/core'
+import type { Event, EventHint, StackFrame } from '@sentry/core'
 
 import { isChunkReloadBlockedEvent } from './chunk-reload-report'
+import { isUnhandledHandlerError } from './handler-error'
 
 const EXTENSION_PROTOCOL = /^(?:chrome|moz|safari(?:-web)?)-extension:\/\//u
 
@@ -69,6 +70,18 @@ function isConsoleEvent(event: Event): boolean {
     event.logger === 'console' ||
     event.exception?.values?.some((value) => value.mechanism?.type === CONSOLE_MECHANISM) === true
   )
+}
+
+/*
+ * Консольное эхо необработанной ошибки обработчика. h3 v2 на `unhandled`-ошибке сам печатает её (`console.error(error)`
+ * в prepareResponse), и captureConsoleIntegration заводит из этой строки событие: `HTTPError` сверху, исходная ошибка в
+ * `cause`. Ту же ошибку, но с тегами и цепочкой без обёртки, уже отправил хук `error` Nitro (plugin-capture-errors).
+ * Dedupe SDK два события не склеивает (цепочки [Error, HTTPError] и [Error] разные), и каждая 5xx приходила бы двумя
+ * issue. Строка в лог пода остаётся (`silent` у h3 не включаем). Остальные console.error — как раньше: фильтр смотрит на
+ * исходную ошибку в hint, а не на текст.
+ */
+export function isHandlerErrorConsoleEcho(event: Event, hint?: EventHint): boolean {
+  return isConsoleEvent(event) && isUnhandledHandlerError(hint?.originalException)
 }
 
 /*

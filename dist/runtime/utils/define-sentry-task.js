@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/bun";
-import { defineTask } from "nitropack/runtime";
+import { defineTask } from "nitro/task";
 import { createLogger } from "./logger.js";
 export async function runSentryTaskBody({
   meta,

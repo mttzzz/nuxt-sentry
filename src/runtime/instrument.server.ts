@@ -1,15 +1,13 @@
 /*
- * Server Sentry init. Этот файл инжектится модулем как top-level rollup chunk
- * в Nitro server entry — выполняется ДО любого application code, чтобы
- * Sentry успел обернуть Bun.serve и redis.
+ * Server Sentry init. Модуль подключает этот файл к сборке Nitro отдельным входом `instrument.server.mjs` (src/server-build.ts):
+ * первый импорт главного entry — он, раньше любого application code, и Sentry успевает обернуть Bun.serve и redis. Механизм
+ * один для rolldown, rollup и bun: чанк, который до Nitro 3 эмитил Rollup-плагин модуля, bun-сборщик эмитить не умеет.
  *
- * Project-specific значения (DSN, cachePrefix, tracesSampleRate, ignoredRoutes)
- * подставляются build-time через string-substitution в `renderChunk`-хуке
- * (см. src/module.ts). НЕ импортируем их через alias — instrument грузится
- * раньше index.mjs, импорт оттуда → TDZ.
+ * Project-specific значения (DSN, cachePrefix, tracesSampleRate, ignoredRoutes, release) читаются из `#nuxt-sentry/config`
+ * (шаблон `.nuxt/nuxt-sentry-build-config.mjs`, листовой модуль без импортов): он общий для обоих входов сборки, цикла и TDZ нет.
  *
  * Сами опции собирает utils/server-init-options.ts (чистая функция: итоговая конфигурация
- * проверяется в тестах настоящим SDK; здесь остаются только плейсхолдеры и побочные эффекты).
+ * проверяется в тестах настоящим SDK; здесь остаются только чтение конфига и побочные эффекты).
  *
  * DB-инструментация (postgres-js) выполняется НЕ здесь, а ручным вызовом
  * `instrumentPostgresJs(client)` в `server/db/client.ts` консьюмера: Nitro бандлит `postgres`
@@ -18,27 +16,33 @@
 
 import * as Sentry from '@sentry/bun'
 
+// @ts-expect-error virtual module emitted by module.ts via addTemplate + alias
+import * as buildConfig from '#nuxt-sentry/config'
+
+import { markServerInstrumented } from './utils/instrumented'
 import { shouldEnableServerSentry } from './utils/sentry-enabled'
 import { buildServerSentryOptions } from './utils/server-init-options'
 
-/* Volatile env read через globalThis — обход Rollup constant-folding.
-   `bun nuxt build` запускается с NODE_ENV=production, и плоский `process.env.NODE_ENV`
-   bundler in-line'ит в литерал "production", потом DCE-вырезает `if (env.nodeEnv !== 'production')`
+interface InstrumentBuildConfig {
+  dsn: string
+  release: string | undefined
+  cachePrefix: string
+  tracesSampleRate: number
+  queueTracesSampleRate: number
+  ignoredRoutes: string[]
+}
+
+const config = buildConfig as unknown as InstrumentBuildConfig
+
+/* Volatile env read через globalThis — обход constant-folding бандлера.
+   `nuxt build` запускается с NODE_ENV=production, и плоский `process.env.NODE_ENV`
+   бандлер in-line'ит в литерал "production", потом DCE-вырезает `if (env.nodeEnv !== 'production')`
    из shouldEnableServerSentry, и runtime-флаг NODE_ENV перестаёт работать (build artifact
-   проверял только SENTRY_DISABLED). Через globalThis bundler не может статически резолвить
+   проверял только SENTRY_DISABLED). Через globalThis бандлер не может статически резолвить
    → проверка остаётся в runtime. */
 function readEnvVolatile(key: string): string | undefined {
   return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[key]
 }
-
-// oxlint-disable no-underscore-dangle -- build-time placeholders replaced by renderChunk in module.ts; naming convention required by token-substitution regex
-declare const __NUXT_SENTRY_DSN__: string
-declare const __NUXT_SENTRY_CACHE_PREFIX__: string
-declare const __NUXT_SENTRY_TRACES_SAMPLE_RATE__: number
-declare const __NUXT_SENTRY_QUEUE_TRACES_SAMPLE_RATE__: number
-declare const __NUXT_SENTRY_IGNORED_ROUTES__: string[]
-declare const __NUXT_SENTRY_RELEASE__: string | undefined
-// oxlint-enable no-underscore-dangle
 
 /* Синтетический стек console-события (captureConsoleIntegration → new Error()) должен доставать
  * до вызывающего console.warn/error. Дефолт Bun/V8 — 10 кадров, а обвязка captureConsole + логгер
@@ -51,15 +55,17 @@ Error.stackTraceLimit = 50
 
 Sentry.init(
   buildServerSentryOptions({
-    dsn: __NUXT_SENTRY_DSN__,
-    release: __NUXT_SENTRY_RELEASE__,
+    dsn: config.dsn,
+    release: config.release,
     enabled: shouldEnableServerSentry({
       nodeEnv: readEnvVolatile('NODE_ENV'),
       sentryDisabled: readEnvVolatile('SENTRY_DISABLED'),
     }),
-    cachePrefix: __NUXT_SENTRY_CACHE_PREFIX__,
-    tracesSampleRate: __NUXT_SENTRY_TRACES_SAMPLE_RATE__,
-    queueTracesSampleRate: __NUXT_SENTRY_QUEUE_TRACES_SAMPLE_RATE__,
-    ignoredRoutes: __NUXT_SENTRY_IGNORED_ROUTES__,
+    cachePrefix: config.cachePrefix,
+    tracesSampleRate: config.tracesSampleRate,
+    queueTracesSampleRate: config.queueTracesSampleRate,
+    ignoredRoutes: config.ignoredRoutes,
   }),
 )
+
+markServerInstrumented()

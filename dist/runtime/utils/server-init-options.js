@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/bun";
-import { isNoiseEvent, normalizeConsoleEvent, normalizeMessageEvent } from "./before-send.js";
+import { isHandlerErrorConsoleEcho, isNoiseEvent, normalizeConsoleEvent, normalizeMessageEvent } from "./before-send.js";
 import { DATA_COLLECTION } from "./data-collection.js";
 import { otelEventTraceIntegration } from "./otel-event-trace.js";
 import { createTracesSampler } from "./traces-sampler.js";
@@ -24,8 +24,11 @@ export function buildServerIntegrations(defaults, cachePrefix, tracing) {
     otelEventTraceIntegration()
   ];
 }
-function serverBeforeSend(event) {
-  return isNoiseEvent(event) ? null : normalizeMessageEvent(normalizeConsoleEvent(event));
+function serverBeforeSend(event, hint) {
+  if (isNoiseEvent(event) || isHandlerErrorConsoleEcho(event, hint)) {
+    return null;
+  }
+  return normalizeMessageEvent(normalizeConsoleEvent(event));
 }
 export function buildServerSentryOptions(input) {
   return {

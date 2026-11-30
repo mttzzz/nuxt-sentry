@@ -1,11 +1,12 @@
 import {
+  addNitroPlugin,
   addPlugin,
   addServerHandler,
   addServerImports,
-  addServerPlugin,
   addTemplate,
   createResolver,
   defineNuxtModule,
+  getNitroVersion,
 } from '@nuxt/kit'
 import { sentryVitePlugin } from '@sentry/vite-plugin'
 import { defu } from 'defu'
@@ -16,7 +17,8 @@ import type { ModuleOptions, PublicRuntimeSentryConfig, ResolvedModuleOptions } 
 import { EARLY_BEACON_HEAD_KEY, buildEarlyBeaconScript } from './runtime/utils/early-beacon'
 import { createRouteMatcher } from './runtime/utils/route-patterns'
 import { buildTunnelIngestUrl } from './runtime/utils/tunnel-ingest-url'
-import { stripServerSourcemaps } from './strip-sourcemaps'
+import { setupServerBuild } from './server-build'
+import { deferredUploadFile, inlinePluginOptions, setupDeferredUpload } from './sourcemap-plugin'
 
 export type { ModuleOptions } from './runtime/types'
 
@@ -39,11 +41,28 @@ export default defineNuxtModule<ModuleOptions>({
   meta: {
     name: '@mttzzz/nuxt-sentry',
     configKey: 'sentry',
-    compatibility: { nuxt: '^4.0.0' },
+    /*
+     * Nuxt ≥ 4.7 и Nitro 3: серверный код модуля — плагины Nitro 3 (`nitro3`) и обработчик на `nuxt/server`. Модуль 1.x не
+     * содержит ветки под Nitro 2 (nitropack); проекты на Nitro 2 остаются на 0.x. `server: 'nitro3'` — декларация для слоя
+     * совместимости Nuxt (nitroLegacy): код модуля написан под Nitro 3 и обёртки h3 v1 ему не нужны.
+     */
+    compatibility: { nuxt: '>=4.7.0', server: 'nitro3' },
   },
   defaults: {} as ModuleOptions,
   setup(opts, nuxt) {
     const resolver = createResolver(import.meta.url)
+
+    /*
+     * Проект выбирает Nitro по package.json: `nitro` в dependencies — Nitro 3, `nitropack` — Nitro 2 (оба — Nitro 3).
+     * `meta.compatibility` при несовпадении лишь отключает модуль с предупреждением, и сервер остался бы без Sentry молча,
+     * поэтому проверка своя и бросает: громко и на первой же сборке.
+     */
+    if (getNitroVersion(nuxt) !== 3) {
+      throw new Error(
+        '[nuxt-sentry] модуль 1.x работает только на Nitro 3: добавьте `nitro` в dependencies проекта (Nuxt ≥ 4.7 выберет Nitro 3 по package.json). ' +
+          'Проекту на Nitro 2 (nitropack) нужен @mttzzz/nuxt-sentry 0.x.',
+      )
+    }
 
     /*
      * Server auto-import: instrumentPostgresJs — portable обёртка для postgres-js sql-инстанса.
@@ -131,6 +150,9 @@ export default defineNuxtModule<ModuleOptions>({
     const releaseRaw = process.env.SENTRY_RELEASE?.trim()
     const release = releaseRaw && releaseRaw.length > 0 ? releaseRaw : undefined
 
+    /* Серверный init вшивается только в production-сборку (src/server-build.ts); плагин capture-errors сверяет этим флагом, что он выполнился. */
+    const instrumentServer = process.env.NODE_ENV === 'production'
+
     /* RuntimeConfig.public.sentry — сериализуемая часть (без RegExp). */
     const publicConfig: PublicRuntimeSentryConfig = {
       dsn: resolved.dsn,
@@ -172,6 +194,9 @@ export default defineNuxtModule<ModuleOptions>({
           `export const tracePropagationTargets = ${serializeBuildLiteral(resolved.tracePropagationTargets)}`,
           `export const additionalIgnorePatterns = ${serializeBuildLiteral(resolved.additionalIgnorePatterns)}`,
           `export const disabledRoutes = ${serializeBuildLiteral(resolved.client.disabledRoutes)}`,
+          `export const queueTracesSampleRate = ${serializeBuildLiteral(resolved.queueTracesSampleRate)}`,
+          `export const release = ${serializeBuildLiteral(release)}`,
+          `export const instrumentInjected = ${serializeBuildLiteral(instrumentServer)}`,
           '',
         ].join('\n'),
     })
@@ -222,22 +247,15 @@ export default defineNuxtModule<ModuleOptions>({
     })
 
     /*
-     * Регистрируем alias `#nuxt-sentry/config` для VITE и для NITRO. Без этого `#build/...`
-     * блокируется impound-plugin'ом в server runtime; а просто `~/.nuxt/...` не переживёт
-     * стабкомпиляции на стороне консьюмера. Через alias путь к dst-файлу подставляется
-     * корректно для обоих рантаймов.
+     * Регистрируем alias `#nuxt-sentry/config` в `nuxt.options.alias`: Nuxt отдаёт его и клиентской сборке (Vite), и серверной
+     * (Nitro 3 получает все aliases Nuxt). Без alias `#build/...` блокируется impound-plugin'ом в server runtime, а просто
+     * `~/.nuxt/...` не переживёт стабкомпиляции на стороне консьюмера.
      */
     nuxt.options.alias ??= {}
     nuxt.options.alias['#nuxt-sentry/config'] = buildConfigTpl.dst
     nuxt.options.alias['#nuxt-sentry/error-filter'] = errorFilterTpl.dst
     nuxt.options.alias['#nuxt-sentry/error-enricher'] = errorEnricherTpl.dst
     nuxt.options.alias['#nuxt-sentry/replay'] = replayTpl.dst
-
-    nuxt.options.nitro ??= {}
-    nuxt.options.nitro.alias ??= {}
-    nuxt.options.nitro.alias['#nuxt-sentry/config'] = buildConfigTpl.dst
-    nuxt.options.nitro.alias['#nuxt-sentry/error-filter'] = errorFilterTpl.dst
-    nuxt.options.nitro.alias['#nuxt-sentry/error-enricher'] = errorEnricherTpl.dst
 
     /*
      * Tunnel-route — добавляем в `routeRules: { [tunnelEndpoint]: { cors: true } }` —
@@ -250,16 +268,16 @@ export default defineNuxtModule<ModuleOptions>({
 
     /*
      * Server plugins (порядок важен: capture-errors сначала, чтобы хук был зарегистрирован
-     * раньше любого throw из других плагинов).
+     * раньше любого throw из других плагинов). Плагины — Nitro 3: ключ `nitro3`.
      */
-    addServerPlugin(resolver.resolve('./runtime/server/plugin-capture-errors'))
-    addServerPlugin(resolver.resolve('./runtime/server/plugin-user-context'))
+    addNitroPlugin({ nitro3: resolver.resolve('./runtime/server/plugin-capture-errors') })
+    addNitroPlugin({ nitro3: resolver.resolve('./runtime/server/plugin-user-context') })
 
-    /* Tunnel handler */
+    /* Tunnel handler: только `nuxt/server`, ключ `nuxt`. */
     addServerHandler({
       route: resolved.tunnelEndpoint,
       method: 'post',
-      handler: resolver.resolve('./runtime/server/tunnel.post'),
+      handler: { nuxt: resolver.resolve('./runtime/server/tunnel.post') },
     })
 
     /* Client plugin */
@@ -311,114 +329,27 @@ export default defineNuxtModule<ModuleOptions>({
       process.env.SENTRY_CLI_NO_TELEMETRY ??= '1'
       nuxt.options.vite.plugins ??= []
       const plugins = Array.isArray(nuxt.options.vite.plugins) ? nuxt.options.vite.plugins : [nuxt.options.vite.plugins]
-      plugins.push(
-        sentryVitePlugin({
-          org: resolved.org,
-          project: resolved.project,
-          authToken: process.env.SENTRY_AUTH_TOKEN,
-          silent: true,
-          telemetry: false,
-          /*
-           * Карты нужны Sentry на загрузке, а не рантайму: под стартует без --enable-source-maps, браузер их не запрашивает
-           * (client.sourcemap — 'hidden'). Плагин (с 11.12) кладёт каждую карту на загрузку и убирает её из бандла ДО записи в
-           * выходной каталог Vite — `delete bundle[mapFileName]` в generateBundle, — так что ни в `.output/public`, ни в образ, ни
-           * на CDN карты не попадают вовсе. Карта 'visible' (client.sourcemap: true) переключается в 'hidden': без комментария
-           * sourceMappingURL браузер её не запрашивает. До 0.16.0 карты удалял хук `nitro:build:public-assets`: глоб плагина
-           * `.output/**\/*.map` срабатывал, когда `.output/public` ещё не существовало, и не находил ничего.
-           */
-          sourcemaps: { deleteSourcemapsAfterUpload: true },
-          /*
-           * Release создаётся в Sentry только если SENTRY_RELEASE задан в env билда.
-           * setCommits.auto → линкует коммиты от prev-release до current (suspect commits).
-           * deploy.env=production → метит release как задеплоенный (Releases UI).
-           */
-          ...(release
-            ? {
-                release: {
-                  name: release,
-                  setCommits: { auto: true, ignoreMissing: true },
-                  deploy: { env: 'production' },
-                },
-              }
-            : {}),
-        }),
-      )
+      const identity = { org: resolved.org, project: resolved.project, release }
+      const deferredFile = deferredUploadFile()
+      if (deferredFile) {
+        /* SENTRY_DEFERRED_UPLOAD_FILE: карты грузит отдельный процесс после клиентской сборки, сама сборка в Sentry не ходит. */
+        plugins.push(
+          ...setupDeferredUpload({
+            nuxt,
+            file: deferredFile,
+            uploaderFile: resolver.resolve('./runtime/sourcemap-upload-cli.js'),
+            url: process.env.SENTRY_URL,
+            ...identity,
+          }),
+        )
+      } else {
+        plugins.push(sentryVitePlugin(inlinePluginOptions(identity)))
+      }
       nuxt.options.vite.plugins = plugins
     }
 
-    /* Серверные карты (`.output/server`, Nitro/Rollup — плагин Sentry там не работает) — мёртвый груз в образе; подробности в strip-sourcemaps.ts. */
-    nuxt.hook('nitro:init', (nitro) => {
-      if (process.env.NODE_ENV !== 'production') {
-        return
-      }
-      nitro.hooks.hook('compiled', async () => {
-        await stripServerSourcemaps(nuxt.options.rootDir)
-      })
-    })
-
-    /*
-     * `nitro:config` hook — инжектит instrument.server в Nitro server entry как
-     * top-level rollup chunk. Sentry init выполняется ДО любых application-imports.
-     * Только в production: в dev OTEL шумит и Sentry всё равно отключён через NODE_ENV-гейт.
-     */
-    nuxt.hook('nitro:config', (nitroConfig) => {
-      if (process.env.NODE_ENV !== 'production') {
-        return
-      }
-
-      const instrumentPath = resolver.resolve('./runtime/instrument.server')
-
-      nitroConfig.rollupConfig ??= {}
-      nitroConfig.rollupConfig.plugins ??= []
-
-      const plugins = Array.isArray(nitroConfig.rollupConfig.plugins)
-        ? nitroConfig.rollupConfig.plugins
-        : [nitroConfig.rollupConfig.plugins]
-
-      const instrumentReplacements: Record<string, string> = {
-        __NUXT_SENTRY_DSN__: serializeBuildLiteral(resolved.dsn),
-        __NUXT_SENTRY_CACHE_PREFIX__: serializeBuildLiteral(resolved.cachePrefix),
-        __NUXT_SENTRY_TRACES_SAMPLE_RATE__: serializeBuildLiteral(resolved.tracesSampleRate),
-        __NUXT_SENTRY_QUEUE_TRACES_SAMPLE_RATE__: serializeBuildLiteral(resolved.queueTracesSampleRate),
-        __NUXT_SENTRY_IGNORED_ROUTES__: serializeBuildLiteral(resolved.ignoredRoutes),
-        /*
-         * Если release не задан — placeholder резолвится в `undefined` literal,
-         * Sentry.init({ release: undefined }) валидно — SDK пропускает поле.
-         */
-        __NUXT_SENTRY_RELEASE__: serializeBuildLiteral(release),
-      }
-
-      plugins.push({
-        name: '@mttzzz/nuxt-sentry:instrument-injection',
-        buildStart() {
-          this.emitFile({
-            type: 'chunk',
-            id: instrumentPath,
-            fileName: 'instrument.server.mjs',
-          })
-        },
-        renderChunk(code: string, chunk: { isEntry?: boolean; fileName?: string }) {
-          if (chunk.fileName === 'instrument.server.mjs') {
-            /*
-             * Подменяем placeholder'ы на JS-литералы build-time. Это надёжнее
-             * import'а из общего alias-конфига: instrument грузится первым, до
-             * index.mjs, и любой межчанковый импорт даёт TDZ.
-             */
-            let replaced = code
-            for (const [token, value] of Object.entries(instrumentReplacements)) {
-              replaced = replaced.replaceAll(token, value)
-            }
-            return { code: replaced, map: null }
-          }
-          if (!chunk.isEntry) {
-            return null
-          }
-          return { code: `import './instrument.server.mjs';\n${code}`, map: null }
-        },
-      })
-
-      nitroConfig.rollupConfig.plugins = plugins
-    })
+    /* Init Sentry в основной сервер Nitro 3 + чистка серверных карт: подробности в server-build.ts. */
+    setupServerBuild(nuxt, resolver.resolve('./runtime/instrument.server'))
   },
 })
 
@@ -426,7 +357,7 @@ export default defineNuxtModule<ModuleOptions>({
    `declare module '@nuxt/schema' { interface PublicRuntimeConfig extends ModulePublicRuntimeConfig {} }`
    в dist/types.d.mts. В stub-режиме (dev:prepare) шим ставится безусловно, и без экспорта
    public.sentry в playground типизировался как `{}`. Аугментация ниже нужна самому модулю
-   (plugin.client.ts, tunnel.post.ts читают runtimeConfig.public.sentry через 'nuxt/schema'). */
+   (plugin.client.ts читает runtimeConfig.public.sentry через 'nuxt/schema'). */
 export interface ModulePublicRuntimeConfig {
   sentry?: PublicRuntimeSentryConfig
 }
