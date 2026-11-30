@@ -1,14 +1,15 @@
 import { consoleSandbox } from "@sentry/core";
-import * as Sentry from "@sentry/vue";
+import { addBreadcrumb, captureException, getCurrentScope, isEnabled } from "@sentry/vue";
 import { buildLoggerReport, sendLoggerReport } from "./logger-report.js";
 const loggerCache = /* @__PURE__ */ new Map();
+const sdk = { addBreadcrumb, captureException, getCurrentScope, isEnabled };
 export function createLogger(tag) {
   const cached = loggerCache.get(tag);
   if (cached) {
     return cached;
   }
   function emit(level, message, args, origin) {
-    sendLoggerReport(Sentry, buildLoggerReport(level, tag, message, args, origin));
+    sendLoggerReport(sdk, buildLoggerReport(level, tag, message, args, origin));
     consoleSandbox(() => {
       if (level === "error") {
         console.error(`[${tag}]`, message, ...args);
