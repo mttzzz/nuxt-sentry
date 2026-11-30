@@ -12,6 +12,8 @@ export interface FakeSentry {
   url: string
   host: string
   requests: SeenRequest[]
+  /* Пустой список репозиториев организации (интеграция не настроена): `release set-commits --auto` на этом падает. */
+  setNoRepos: (value: boolean) => void
   close: () => Promise<void>
 }
 
@@ -22,6 +24,7 @@ export interface FakeSentry {
  */
 export async function startFakeSentry(): Promise<FakeSentry> {
   const requests: SeenRequest[] = []
+  let noRepos = false
   const server = createServer((request, response) => {
     const chunks: Buffer[] = []
     request.on('data', (chunk: Buffer) => {
@@ -49,7 +52,7 @@ export async function startFakeSentry(): Promise<FakeSentry> {
         return
       }
       if (url.includes('/repos/')) {
-        const name = new URL(url, 'http://fake.invalid').searchParams.get('query')
+        const name = noRepos ? null : new URL(url, 'http://fake.invalid').searchParams.get('query')
         const repos = name
           ? [
               {
@@ -84,6 +87,9 @@ export async function startFakeSentry(): Promise<FakeSentry> {
     url: `http://127.0.0.1:${String(port)}`,
     host: `127.0.0.1:${String(port)}`,
     requests,
+    setNoRepos: (value) => {
+      noRepos = value
+    },
     close: async () => {
       server.closeAllConnections()
       const closed = Promise.withResolvers<void>()

@@ -37,7 +37,7 @@ export const EXIT_USAGE: 2;
  * @property {1} version
  * @property {string} org
  * @property {string} project
- * @property {{ name: string }} [release] те же опции, что при обычной загрузке плагином (имя, setCommits, deploy)
+ * @property {{ name: string, setCommits?: object | false }} [release] те же опции, что при обычной загрузке плагином (имя, setCommits, deploy)
  * @property {string} [url] SENTRY_URL сборки (самохостед Sentry)
  * @property {string[]} dirs абсолютные пути каталогов клиентской сборки
  */
@@ -45,6 +45,7 @@ export const EXIT_USAGE: 2;
  * @typedef {object} BuildPluginManager
  * @property {() => Promise<void>} createRelease
  * @property {(paths: string[]) => Promise<{ uploaded: boolean, uploadedSourceMapPaths: string[] }>} uploadSourcemaps
+ * @property {{ debug: (message: string, ...params: unknown[]) => void }} [logger] логгер менеджера: тот же объект, которым пишут его внутренности
  */
 /**
  * @typedef {object} BuildPluginCore
@@ -64,6 +65,7 @@ export type UploadManifest = {
      */
     release?: {
         name: string;
+        setCommits?: object | false;
     } | undefined;
     /**
      * SENTRY_URL сборки (самохостед Sentry)
@@ -80,6 +82,12 @@ export type BuildPluginManager = {
         uploaded: boolean;
         uploadedSourceMapPaths: string[];
     }>;
+    /**
+     * логгер менеджера: тот же объект, которым пишут его внутренности
+     */
+    logger?: {
+        debug: (message: string, ...params: unknown[]) => void;
+    } | undefined;
 };
 export type BuildPluginCore = {
     createSentryBuildPluginManager: (options: object, meta: {

@@ -285,6 +285,31 @@ describe('bin nuxt-sentry-upload: ручной перезапуск по ман�
     expect(count('POST', '/artifactbundle/assemble/')).toBe(before + 1)
   })
 
+  it('set-commits упал (в организации нет интеграции репозитория): код 0, одна строка в журнале, release доведён до finalize и deploy', async () => {
+    const before = {
+      assemble: count('POST', '/artifactbundle/assemble/'),
+      deploys: count('POST', `/releases/${RELEASE}/deploys/`),
+      puts: count('PUT', `/releases/${RELEASE}/`),
+    }
+    fake.setNoRepos(true)
+    let result: { code: number | null; output: string }
+    try {
+      result = await runCli(process.execPath, [manifestFile], manualEnv())
+    } finally {
+      fake.setNoRepos(false)
+    }
+    const { code, output } = result
+
+    expect(code, output).toBe(0)
+    expect(output.split('\n').filter((line) => line.includes('set-commits не прошёл'))).toHaveLength(1)
+    expect(output).not.toMatch(/ошибка:/u)
+    expect(output).toMatch(/готово за [\d.]+ с/u)
+    expect(count('POST', '/artifactbundle/assemble/')).toBe(before.assemble + 1)
+    /* Без коммитов у release один PUT (finalize), а не два (set-commits и finalize). */
+    expect(count('PUT', `/releases/${RELEASE}/`)).toBe(before.puts + 1)
+    expect(count('POST', `/releases/${RELEASE}/deploys/`)).toBe(before.deploys + 1)
+  })
+
   it('без SENTRY_AUTH_TOKEN в окружении — 2, в Sentry не ходит', async () => {
     const before = fake.requests.length
 

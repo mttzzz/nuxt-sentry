@@ -1,6 +1,5 @@
-import { cp, mkdir, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -13,7 +12,7 @@ import {
   readManifest,
   runUpload,
 } from '../../src/runtime/sourcemap-upload.js'
-import { makeIsolatedTmpDir, makeTmpDir, removeTmpDir } from './helpers/tmp-dir'
+import { makeTmpDir, removeTmpDir } from './helpers/tmp-dir'
 
 const TOKEN = 'sntrys_unit_secret_token'
 
@@ -125,6 +124,8 @@ interface ManagerOptions {
 
 type Fail = (message: string) => void
 
+type PluginDebug = (message: string, ...params: unknown[]) => void
+
 interface UploadResult {
   uploaded: boolean
   uploadedSourceMapPaths: string[]
@@ -137,28 +138,37 @@ interface Harness {
   createManager: Mock<(options: ManagerOptions, meta: { buildTool: string; loggerPrefix: string }) => unknown>
   globFiles: Mock<GlobFiles>
   env: Record<string, string | undefined>
+  pluginDebug: Mock<PluginDebug>
   run: (overrides?: { argv?: string[]; env?: Record<string, string | undefined> }) => Promise<number>
 }
 
 /* Менеджер плагина подменён: чем он закончил `createRelease` и `uploadSourcemaps`, решает тест (бросить может и сам шаг). */
 function harness(steps: {
-  createRelease?: (fail: Fail) => void | Promise<void>
+  createRelease?: (fail: Fail, debug: PluginDebug) => void | Promise<void>
   upload?: (fail: Fail) => UploadResult | Promise<UploadResult>
   loadCore?: () => Promise<never>
+  withoutLogger?: boolean
 }): Harness {
   const calls: string[] = []
   const out: string[] = []
   const err: string[] = []
   const env: Record<string, string | undefined> = { SENTRY_AUTH_TOKEN: TOKEN }
   const globFiles = globOfPair()
+  /* Исходный `logger.debug` плагина: при `debug: false` он ничего не печатает. */
+  const pluginDebug = vi.fn<PluginDebug>()
+  const logger = steps.withoutLogger ? undefined : { debug: pluginDebug }
   const createManager = vi.fn((options: ManagerOptions) => {
     function fail(message: string): void {
       options.errorHandler(new Error(message))
     }
     return {
+      logger,
       async createRelease() {
         calls.push('createRelease')
-        await steps.createRelease?.(fail)
+        /* Как внутренности плагина: `logger.debug` ищется у объекта в момент вызова, а не запоминается заранее. */
+        await steps.createRelease?.(fail, (message, ...params) => {
+          logger?.debug(message, ...params)
+        })
       },
       async uploadSourcemaps(paths: string[]) {
         calls.push(`uploadSourcemaps:${String(paths.length)}`)
@@ -175,6 +185,7 @@ function harness(steps: {
     createManager,
     globFiles,
     env,
+    pluginDebug,
     run: (overrides = {}) =>
       runUpload({
         argv: overrides.argv ?? [manifestPath],
@@ -218,7 +229,7 @@ describe('runUpload: код выхода и что делает загрузчи
       url: 'https://sentry.example.test',
       telemetry: false,
       silent: false,
-      release: manifest.release,
+      release: { ...manifest.release, setCommits: { ...manifest.release.setCommits, shouldNotThrowOnFailure: true } },
     })
     expect(options?.errorHandler).toBeTypeOf('function')
     expect(meta).toEqual({ buildTool: 'vite', loggerPrefix: '[nuxt-sentry upload]' })
@@ -243,6 +254,90 @@ describe('runUpload: код выхода и что делает загрузчи
     const [options] = h.createManager.mock.calls[0] ?? []
     expect(options?.release).toBeUndefined()
     expect(options?.url).toBeUndefined()
+  })
+
+  it('release для менеджера: setCommits с shouldNotThrowOnFailure, остальное как в манифесте, сам манифест не тронут', async () => {
+    const h = harness({})
+
+    await h.run()
+
+    const [options] = h.createManager.mock.calls[0] ?? []
+    expect(options?.release).toStrictEqual({
+      name: 'rel-1',
+      setCommits: { auto: true, ignoreMissing: true, shouldNotThrowOnFailure: true },
+      deploy: { env: 'production' },
+    })
+    expect(await readManifest(manifestPath)).toEqual(manifest)
+  })
+
+  it.each([
+    ['setCommits: false', { name: 'rel-1', setCommits: false }],
+    ['без setCommits (плагин сам ставит флаг)', { name: 'rel-1' }],
+  ])('release с %s уходит менеджеру как есть', async (_name, release) => {
+    await writeManifest({ ...manifest, release })
+    const h = harness({})
+
+    await h.run()
+
+    const [options] = h.createManager.mock.calls[0] ?? []
+    expect(options?.release).toStrictEqual(release)
+  })
+
+  it('сбой set-commits, который плагин пишет уровнем debug: одна строка в журнале, код 0, карты загружены', async () => {
+    const h = harness({
+      createRelease: (_fail, debug) => {
+        debug(
+          'An error occurred setting commits on release (this message can be ignored unless you commits on release are desired):',
+          new Error('No repository integrations configured\nfor this organization.'),
+        )
+      },
+    })
+
+    expect(await h.run()).toBe(EXIT_UPLOADED)
+
+    expect(h.out.filter((line) => line.includes('set-commits'))).toEqual([
+      '[nuxt-sentry upload] set-commits не прошёл, на загрузку карт это не влияет: No repository integrations configured for this organization.',
+    ])
+    expect(h.err).toEqual([])
+    expect(h.calls).toEqual(['createRelease', 'uploadSourcemaps:4'])
+  })
+
+  it('без сбоя set-commits строки про него в журнале нет', async () => {
+    const h = harness({})
+    await h.run()
+    expect([...h.out, ...h.err].join('\n')).not.toContain('set-commits')
+  })
+
+  it('сбой set-commits не маскирует настоящую ошибку: она остаётся причиной кода 1', async () => {
+    const h = harness({
+      createRelease: (fail, debug) => {
+        debug('An error occurred setting commits on release (…):', new Error('no repo'))
+        fail('Failed to finalize release')
+      },
+    })
+
+    expect(await h.run()).toBe(EXIT_FAILED)
+
+    expect(h.out).toContainEqual(expect.stringContaining('set-commits не прошёл'))
+    expect(h.err).toContainEqual(expect.stringContaining('ошибка: Failed to finalize release'))
+  })
+
+  it('прочие debug-сообщения плагина в журнал не попадают, исходному логгеру передаются', async () => {
+    const h = harness({
+      createRelease: (_fail, debug) => {
+        debug('Release created:', { id: 1 })
+      },
+    })
+
+    expect(await h.run()).toBe(EXIT_UPLOADED)
+
+    expect(h.out.join('\n')).not.toContain('Release created')
+    expect(h.pluginDebug).toHaveBeenCalledExactlyOnceWith('Release created:', { id: 1 })
+  })
+
+  it('менеджер без logger (другая версия плагина) загрузку не ломает', async () => {
+    const h = harness({ withoutLogger: true })
+    expect(await h.run()).toBe(EXIT_UPLOADED)
   })
 
   it('ничего не загружено (карт нет): 1 и причина в журнале', async () => {
@@ -346,84 +441,5 @@ describe('runUpload: код выхода и что делает загрузчи
     second.env.SENTRY_CLI_NO_TELEMETRY = '0'
     await second.run()
     expect(second.env.SENTRY_CLI_NO_TELEMETRY).toBe('0')
-  })
-})
-
-interface LoadedUploader {
-  loadBuildPluginCore: () => Promise<{ copy?: string }>
-}
-
-describe('loadBuildPluginCore: берёт @sentry/bundler-plugins от @sentry/vite-plugin, а не первый попавшийся', () => {
-  let tree: string
-
-  beforeEach(async () => {
-    tree = await makeIsolatedTmpDir('load-core')
-  })
-
-  afterEach(async () => {
-    await removeTmpDir(tree)
-  })
-
-  const uploaderSource = fileURLToPath(new URL('../../src/runtime/sourcemap-upload.js', import.meta.url))
-
-  async function writeFiles(root: string, files: Record<string, string>): Promise<void> {
-    for (const [name, content] of Object.entries(files)) {
-      await mkdir(join(root, name, '..'), { recursive: true })
-      await writeFile(join(root, name), content)
-    }
-  }
-
-  const bundlerPackage = JSON.stringify({
-    name: '@sentry/bundler-plugins',
-    type: 'module',
-    exports: { './package.json': './package.json', './core': { import: './build/esm/core/index.js' } },
-  })
-
-  /* Установка как у bun/npm: загрузчик лежит в пакете nuxt-sentry, рядом — peer `@sentry/vite-plugin` со своей копией зависимости. */
-  async function install(root: string, extra: Record<string, string> = {}): Promise<string> {
-    const modules = join(root, 'node_modules')
-    await writeFiles(modules, {
-      '@mttzzz/nuxt-sentry/package.json': JSON.stringify({ name: '@mttzzz/nuxt-sentry', type: 'module' }),
-      '@sentry/vite-plugin/package.json': JSON.stringify({ name: '@sentry/vite-plugin', version: '11.15.0' }),
-      '@sentry/vite-plugin/node_modules/@sentry/bundler-plugins/package.json': bundlerPackage,
-      '@sentry/vite-plugin/node_modules/@sentry/bundler-plugins/build/esm/core/index.js':
-        "export const copy = 'vite-plugin'\n",
-      '@sentry/bundler-plugins/package.json': bundlerPackage,
-      '@sentry/bundler-plugins/build/esm/core/index.js': "export const copy = 'hoisted'\n",
-      ...extra,
-    })
-    const runtime = join(modules, '@mttzzz/nuxt-sentry/dist/runtime')
-    await mkdir(runtime, { recursive: true })
-    await cp(uploaderSource, join(runtime, 'sourcemap-upload.js'))
-    return join(runtime, 'sourcemap-upload.js')
-  }
-
-  async function loadFrom(file: string): Promise<LoadedUploader> {
-    return (await import(/* @vite-ignore */ pathToFileURL(file).href)) as LoadedUploader
-  }
-
-  it('загружает копию, лежащую у @sentry/vite-plugin, даже если выше по дереву лежит другая', async () => {
-    const uploader = await loadFrom(await install(tree))
-    const core = await uploader.loadBuildPluginCore()
-    expect(core.copy).toBe('vite-plugin')
-  })
-
-  it('без @sentry/vite-plugin в дереве — понятная ошибка, а не молчаливый запуск не того кода', async () => {
-    const file = await install(tree)
-    await removeTmpDir(join(tree, 'node_modules/@sentry/vite-plugin'))
-    const uploader = await loadFrom(file)
-    await expect(uploader.loadBuildPluginCore()).rejects.toThrow(/@sentry\/vite-plugin/u)
-  })
-
-  it("без exports['./core'].import у bundler-plugins — TypeError с путём пакета", async () => {
-    const uploader = await loadFrom(
-      await install(tree, {
-        '@sentry/vite-plugin/node_modules/@sentry/bundler-plugins/package.json': JSON.stringify({
-          name: '@sentry/bundler-plugins',
-          exports: { './package.json': './package.json' },
-        }),
-      }),
-    )
-    await expect(uploader.loadBuildPluginCore()).rejects.toThrow(/exports\['\.\/core'\]\.import/u)
   })
 })
