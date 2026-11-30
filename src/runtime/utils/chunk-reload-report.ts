@@ -1,4 +1,4 @@
-import type { Event } from '@sentry/core'
+import type { Breadcrumb, Event } from '@sentry/core'
 
 import { clip } from './clip'
 
@@ -12,7 +12,7 @@ import { clip } from './clip'
  * всегда делает preventDefault() — импорт резолвится в undefined; (2) vue-router бросает «Couldn't
  * resolve component …», и ignoreErrors (STALE_CHUNK_PATTERNS) дропает все захваты; (3) guard делает
  * HEAD-пробы, build-id совпал — ничего. Юзер на ошибке, в Sentry ноль. Теперь каждый такой исход —
- * одно событие на reason за загрузку страницы.
+ * одно событие на reason за загрузку страницы (кроме `not-stale`: он — breadcrumb, см. ниже).
  *
  * Отдельный исход `retry-failed` (guard ≥ 0.6.0) — сбой загрузки страницы ДО app:mounted. Тут guard
  * не сверяет build-id: он один раз сам перезагружает страницу (маркер `sdg-retry` в URL), а если сбой
@@ -21,6 +21,25 @@ import { clip } from './clip'
  * точки входа). Шлёт его ТОЛЬКО ранний beacon (early-beacon.ts): он работает и до инициализации SDK,
  * а второй отправитель при поднятом SDK дал бы дубль — поэтому reporter SDK-пути `retry-failed`
  * игнорирует. Fingerprint у него по причине и kind: сбой entry и сбой чанка — разные issue.
+ *
+ * Исход `not-stale` — НЕ событие, а breadcrumb (с 0.18.0). Ни одна проба не увидела чужой build-id: деплоя нет, чанк не
+ * грузится по сетевой причине. Sentry AI-PUSHKA-BIZ-8Q (с 05.11.2026 четыре события): два — сбой prefetch при
+ * переключении VPN, одно — сбой CDN, одно — ошибка ИСПОЛНЕНИЯ модуля в Safari 17.5 (shiki: `.bytes is not a function`),
+ * которую guard проглотил и выдал за сбой загрузки. Вкладка при этом жива, а то, на чём человек застревает, ведёт guard
+ * ≥ 0.10.0: упавший переход он сам перезагружает вторым путём (документ с `sdg-retry`, адреса ассетов — на собственный
+ * origin вместо CDN), сбой старта ведёт его inline-скрипт (автоповтор, затем экран и `retry-failed`, Sentry
+ * AI-PUSHKA-BIZ-9P), а когда помочь не вышло, он сообщает другими исходами (`circuit-breaker`, `cooldown`,
+ * `retry-failed`). Ошибки исполнения модуля guard больше не глотает: они приходят в Sentry настоящими ошибками.
+ * Остаются фоновые сбои, которых пользователь не видит. Понизить уровень события недостаточно:
+ * Telegram-оповещения Sentry срабатывают на first_seen, regression и reappeared без фильтра по уровню, и issue уровня
+ * warning позвонила бы так же. Поэтому issue у not-stale нет совсем: запись в ленте breadcrumbs (category
+ * `chunk-reload`, level warning) ничего не отправляет сама и уезжает с настоящими событиями вкладки — контекстом
+ * «до этого уже падал чанк, билд актуален».
+ *
+ * Дедупликация у breadcrumb'а та же, что у событий: одна запись на reason за загрузку страницы. Guard повторяет исход на
+ * каждую следующую ошибку чанка (при моргающей сети — раз в секунду-две), а лента breadcrumbs — кольцо на 100 записей
+ * (maxBreadcrumbs у SDK), общее с console, navigation и fetch: пачка одинаковых записей вытеснила бы из него контекст,
+ * ради которого они и нужны. Первая запись уже несёт главное: build-id, пробы и текст ошибки с адресом чанка.
  *
  * Исходная ошибка уходит НЕ как exception/cause: её текст совпадает с STALE_CHUNK_PATTERNS, и
  * ignoreErrors срежет отчёт тем же способом, что обнулил репорты в инциденте. Она лежит только в
@@ -93,17 +112,31 @@ export type ChunkReloadBlockedDetail =
 
 export type ChunkReloadBlockedReason = ChunkReloadBlockedDetail['reason']
 
+/* Исходы, которые уходят событием: у `not-stale` события нет, он — breadcrumb (toNotStaleBreadcrumb). */
+export type ChunkEventDetail = Exclude<ChunkReloadBlockedDetail, NotStaleDetail>
+
+export type ChunkEventReason = ChunkEventDetail['reason']
+
 /* Заголовки issue (Sentry титулует message-событие его текстом). Ни один не матчится ignoreErrors. */
-const TITLES: Record<ChunkReloadBlockedReason, string> = {
+const TITLES: Record<ChunkEventReason, string> = {
   'unsupported-browser': 'Браузер без import maps',
-  'not-stale': 'Чанк не загрузился, билд актуален',
   'circuit-breaker': 'Чанк не загрузился, перезагрузки исчерпаны',
   cooldown: 'Чанк не загрузился сразу после перезагрузки',
   'no-build-id': 'Чанк не загрузился, build-id неизвестен',
   'retry-failed': 'Страница не загрузилась и после перезагрузки',
 }
 
-const REASONS: readonly string[] = Object.keys(TITLES)
+/* Сообщение breadcrumb'а not-stale — заголовок, под которым он был issue (AI-PUSHKA-BIZ-8Q): по нему запись узнают. */
+const NOT_STALE_MESSAGE = 'Чанк не загрузился, билд актуален'
+
+/*
+ * Category breadcrumb'а — не `console`: staleChunkFilter guard'а дропает событие, если в последние 5 с в ленте был
+ * console-breadcrumb уровня error с текстом stale-chunk, и запись с такой category не должна ему попадаться.
+ */
+const NOT_STALE_CATEGORY = 'chunk-reload'
+
+/* Все reason контракта guard: события плюс not-stale. */
+const REASONS: ReadonlySet<string> = new Set([...Object.keys(TITLES), 'not-stale'])
 
 /* Лимит значения тега Sentry — 200 символов; текст в контексте — 2000 (как maxValueLength у init). */
 const TAG_VALUE_LIMIT = 200
@@ -132,7 +165,7 @@ export function isChunkReloadBlockedDetail(value: unknown): value is ChunkReload
     value === null ||
     !('reason' in value) ||
     typeof value.reason !== 'string' ||
-    !REASONS.includes(value.reason)
+    !REASONS.has(value.reason)
   ) {
     return false
   }
@@ -187,12 +220,21 @@ function summarizeError(error: unknown): ChunkErrorSummary | undefined {
 }
 
 /*
+ * Значение тега — одна строка не длиннее лимита тега: перевод строки Sentry в теге не принимает. Тот же текст кладёт
+ * в data breadcrumb not-stale (ошибка там «как у тегов»), чтобы запись и событие других причин читались одинаково.
+ */
+function oneLine(text: string): string {
+  return clip(text.replaceAll(/\s+/gu, ' ').trim(), TAG_VALUE_LIMIT)
+}
+
+/*
  * Sentry-событие по detail: одинаково для SDK-пути (Sentry.captureEvent в plugin.client.ts) и для
  * раннего beacon (шаблон события вшивается в его скрипт при сборке). level: warning для
  * unsupported-browser (проблема браузера, а не приложения), error для остальных; fingerprint —
- * одна issue на причину (у retry-failed — на причину и kind).
+ * одна issue на причину (у retry-failed — на причину и kind). `not-stale` сюда не приходит: он breadcrumb
+ * (toNotStaleBreadcrumb), поэтому тип detail его исключает.
  */
-export function toChunkReloadBlockedEvent(detail: ChunkReloadBlockedDetail): Event {
+export function toChunkReloadBlockedEvent(detail: ChunkEventDetail): Event {
   const fields: DetailFields = detail
   const tags: Record<string, string> = { [CHUNK_REASON_TAG]: detail.reason }
   const chunk: Record<string, unknown> = { reason: detail.reason }
@@ -207,8 +249,7 @@ export function toChunkReloadBlockedEvent(detail: ChunkReloadBlockedDetail): Eve
   const error = summarizeError(fields.error)
   if (error !== undefined) {
     chunk.error = error
-    /* Значение тега — одна строка: перевод строки Sentry в теге не принимает. */
-    const text = clip(error.message.replaceAll(/\s+/gu, ' ').trim(), TAG_VALUE_LIMIT)
+    const text = oneLine(error.message)
     if (text !== '') {
       tags['chunk.error'] = text
     }
@@ -241,26 +282,63 @@ export function toChunkReloadBlockedEvent(detail: ChunkReloadBlockedDetail): Eve
   }
 }
 
+/*
+ * Breadcrumb по detail `not-stale` — вместо события (см. шапку файла). level warning, сообщение — прежний заголовок
+ * issue, category `chunk-reload`. data — краткая сводка: ошибка без стека (`name` и `message`; message — одна строка не
+ * длиннее тега chunk.error, как у остальных отчётов), пробы и build-id. Запись едет в каждом последующем событии
+ * вкладки, поэтому короткая: ни стека, ни полного текста. Поля проверяются по типу — guard приходит из другой ревизии.
+ */
+export function toNotStaleBreadcrumb(detail: NotStaleDetail): Breadcrumb {
+  const fields: DetailFields = detail
+  const data: Record<string, unknown> = {}
+  const error = summarizeError(fields.error)
+  if (error !== undefined) {
+    const message = oneLine(error.message)
+    data.error = error.name === undefined ? { message } : { name: oneLine(error.name), message }
+  }
+  if (Array.isArray(fields.probes)) {
+    data.probes = fields.probes.filter((probe): probe is string => typeof probe === 'string')
+  }
+  if (typeof fields.buildId === 'string') {
+    data.buildId = fields.buildId
+  }
+  return { category: NOT_STALE_CATEGORY, level: 'warning', message: NOT_STALE_MESSAGE, data }
+}
+
 /* Событие этого отчёта — по тегу-маркеру; beforeSend не прогоняет такое через staleChunkFilter. */
 export function isChunkReloadBlockedEvent(event: Event): boolean {
   return event.tags?.[CHUNK_REASON_TAG] !== undefined
 }
 
 /*
- * Обработчик события window: одно сообщение на reason за загрузку страницы (guard может повторять
- * исход на каждую следующую ошибку чанка — issue на причину от этого не растёт, а квота не тратится).
- * Невалидный detail молча игнорируется: слушатель события не должен бросать. `retry-failed` тоже
- * игнорируется: его шлёт только ранний beacon (early-beacon.ts) — он срабатывает и до инициализации
- * SDK, а при поднятом SDK второй отправитель дал бы дубль.
+ * От Sentry SDK-пути нужны два вызова: событие и breadcrumb. plugin.client.ts передаёт два делегата к `@sentry/vue` —
+ * пакету, которым приложение делает init, а не к @sentry/core напрямую: вторая копия ядра при дрейфе версий держит свой
+ * клиент и scope, и отчёт молча уходил бы в пустоту. Тест подставляет шпионов.
  */
-export function createChunkReloadBlockedReporter(capture: (event: Event) => void): (detail: unknown) => void {
+export interface ChunkReloadSdk {
+  captureEvent: (event: Event) => unknown
+  addBreadcrumb: (breadcrumb: Breadcrumb) => unknown
+}
+
+/*
+ * Обработчик события window: один отчёт на reason за загрузку страницы (событие, а у `not-stale` — breadcrumb). Guard
+ * может повторять исход на каждую следующую ошибку чанка: issue на причину от этого не растёт, квота не тратится, а
+ * лента breadcrumbs не забивается одинаковыми записями. Невалидный detail молча игнорируется: слушатель события не
+ * должен бросать. `retry-failed` тоже игнорируется: его шлёт только ранний beacon (early-beacon.ts) — он срабатывает и
+ * до инициализации SDK, а при поднятом SDK второй отправитель дал бы дубль.
+ */
+export function createChunkReloadBlockedReporter(sdk: ChunkReloadSdk): (detail: unknown) => void {
   const reported = new Set<ChunkReloadBlockedReason>()
   return (detail) => {
     if (!isChunkReloadBlockedDetail(detail) || detail.reason === 'retry-failed' || reported.has(detail.reason)) {
       return
     }
     reported.add(detail.reason)
-    capture(toChunkReloadBlockedEvent(detail))
+    if (detail.reason === 'not-stale') {
+      sdk.addBreadcrumb(toNotStaleBreadcrumb(detail))
+      return
+    }
+    sdk.captureEvent(toChunkReloadBlockedEvent(detail))
   }
 }
 
@@ -276,13 +354,13 @@ export function createChunkReloadBlockedReporter(capture: (event: Event) => void
  * Возвращает функцию отписки — ею тест чистит подписку.
  */
 export function listenChunkReloadBlocked(
-  capture: (event: Event) => void,
+  sdk: ChunkReloadSdk,
   target: {
     addEventListener: (type: string, listener: (event: Event) => void) => void
     removeEventListener: (type: string, listener: (event: Event) => void) => void
   } = globalThis,
 ): () => void {
-  const report = createChunkReloadBlockedReporter(capture)
+  const report = createChunkReloadBlockedReporter(sdk)
   function handler(event: Event): void {
     report((event as CustomEvent<unknown>).detail)
   }

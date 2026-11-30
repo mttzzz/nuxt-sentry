@@ -112,7 +112,7 @@ describe('ранний beacon: unsupported-browser', () => {
 
 describe('ранний beacon: что игнорируется', () => {
   it.each(['not-stale', 'circuit-breaker', 'cooldown', 'no-build-id'])(
-    'reason %s — ни sendBeacon, ни fetch (приложение живо, отчёт шлёт плагин)',
+    'reason %s — ни sendBeacon, ни fetch (приложение живо: отчёт шлёт плагин, а у not-stale — только breadcrumb)',
     (reason) => {
       const page = boot()
 

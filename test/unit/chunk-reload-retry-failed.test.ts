@@ -1,13 +1,13 @@
-import type { Event } from '@sentry/core'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   RETRY_FAILED_KINDS,
   createChunkReloadBlockedReporter,
   isChunkReloadBlockedDetail,
   toChunkReloadBlockedEvent,
-  type ChunkReloadBlockedDetail,
+  type ChunkEventDetail,
 } from '../../src/runtime/utils/chunk-reload-report'
+import { createSdkSpies } from './helpers/chunk-reload-sdk'
 
 const TITLE = 'Страница не загрузилась и после перезагрузки'
 const CHUNK_MESSAGE = 'Failed to fetch dynamically imported module: https://cdn.pushka.biz/_nuxt/Dxf3k1.js'
@@ -99,7 +99,7 @@ describe('toChunkReloadBlockedEvent: retry-failed', () => {
     ['не строка', 42],
     ['объект', { href: ENTRY_URL }],
   ])('url: %s не попадает в контекст', (_name, url) => {
-    const detail = { reason: 'retry-failed', kind: 'entry', url } as unknown as ChunkReloadBlockedDetail
+    const detail = { reason: 'retry-failed', kind: 'entry', url } as unknown as ChunkEventDetail
 
     expect(toChunkReloadBlockedEvent(detail).contexts?.chunk).toEqual({ reason: 'retry-failed', kind: 'entry' })
   })
@@ -139,24 +139,26 @@ describe('isChunkReloadBlockedDetail: kind у retry-failed', () => {
 
 describe('createChunkReloadBlockedReporter: retry-failed', () => {
   it.each(RETRY_FAILED_KINDS)('kind %s игнорируется: его шлёт только ранний beacon (иначе дубль)', (kind) => {
-    const capture = vi.fn<(event: Event) => void>()
-    const report = createChunkReloadBlockedReporter(capture)
+    const sdk = createSdkSpies()
+    const report = createChunkReloadBlockedReporter(sdk)
 
     report({ reason: 'retry-failed', kind, error: makeError(), url: ENTRY_URL })
 
-    expect(capture).not.toHaveBeenCalled()
+    expect(sdk.captureEvent).not.toHaveBeenCalled()
+    expect(sdk.addBreadcrumb).not.toHaveBeenCalled()
   })
 
   it('не мешает остальным причинам: они по-прежнему уходят, по одной на reason', () => {
-    const capture = vi.fn<(event: Event) => void>()
-    const report = createChunkReloadBlockedReporter(capture)
+    const sdk = createSdkSpies()
+    const report = createChunkReloadBlockedReporter(sdk)
 
     report({ reason: 'retry-failed', kind: 'chunk' })
     report({ reason: 'no-build-id', error: makeError() })
     report({ reason: 'retry-failed', kind: 'entry' })
     report({ reason: 'no-build-id', error: makeError() })
 
-    expect(capture).toHaveBeenCalledTimes(1)
-    expect(capture.mock.calls[0]?.[0].tags?.['chunk.reason']).toBe('no-build-id')
+    expect(sdk.captureEvent).toHaveBeenCalledTimes(1)
+    expect(sdk.captureEvent.mock.calls[0]?.[0].tags?.['chunk.reason']).toBe('no-build-id')
+    expect(sdk.addBreadcrumb).not.toHaveBeenCalled()
   })
 })

@@ -4,17 +4,18 @@ export const CHUNK_REASON_TAG = "chunk.reason";
 export const RETRY_FAILED_KINDS = ["chunk", "entry"];
 const TITLES = {
   "unsupported-browser": "\u0411\u0440\u0430\u0443\u0437\u0435\u0440 \u0431\u0435\u0437 import maps",
-  "not-stale": "\u0427\u0430\u043D\u043A \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0441\u044F, \u0431\u0438\u043B\u0434 \u0430\u043A\u0442\u0443\u0430\u043B\u0435\u043D",
   "circuit-breaker": "\u0427\u0430\u043D\u043A \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0441\u044F, \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438 \u0438\u0441\u0447\u0435\u0440\u043F\u0430\u043D\u044B",
   cooldown: "\u0427\u0430\u043D\u043A \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0441\u044F \u0441\u0440\u0430\u0437\u0443 \u043F\u043E\u0441\u043B\u0435 \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438",
   "no-build-id": "\u0427\u0430\u043D\u043A \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0441\u044F, build-id \u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u0435\u043D",
   "retry-failed": "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0430\u0441\u044C \u0438 \u043F\u043E\u0441\u043B\u0435 \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438"
 };
-const REASONS = Object.keys(TITLES);
+const NOT_STALE_MESSAGE = "\u0427\u0430\u043D\u043A \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0441\u044F, \u0431\u0438\u043B\u0434 \u0430\u043A\u0442\u0443\u0430\u043B\u0435\u043D";
+const NOT_STALE_CATEGORY = "chunk-reload";
+const REASONS = /* @__PURE__ */ new Set([...Object.keys(TITLES), "not-stale"]);
 const TAG_VALUE_LIMIT = 200;
 const CONTEXT_TEXT_LIMIT = 2e3;
 export function isChunkReloadBlockedDetail(value) {
-  if (typeof value !== "object" || value === null || !("reason" in value) || typeof value.reason !== "string" || !REASONS.includes(value.reason)) {
+  if (typeof value !== "object" || value === null || !("reason" in value) || typeof value.reason !== "string" || !REASONS.has(value.reason)) {
     return false;
   }
   return value.reason !== "retry-failed" || "kind" in value && RETRY_FAILED_KINDS.some((kind) => kind === value.kind);
@@ -57,6 +58,9 @@ function summarizeError(error) {
     return void 0;
   }
 }
+function oneLine(text) {
+  return clip(text.replaceAll(/\s+/gu, " ").trim(), TAG_VALUE_LIMIT);
+}
 export function toChunkReloadBlockedEvent(detail) {
   const fields = detail;
   const tags = { [CHUNK_REASON_TAG]: detail.reason };
@@ -70,7 +74,7 @@ export function toChunkReloadBlockedEvent(detail) {
   const error = summarizeError(fields.error);
   if (error !== void 0) {
     chunk.error = error;
-    const text = clip(error.message.replaceAll(/\s+/gu, " ").trim(), TAG_VALUE_LIMIT);
+    const text = oneLine(error.message);
     if (text !== "") {
       tags["chunk.error"] = text;
     }
@@ -101,21 +105,41 @@ export function toChunkReloadBlockedEvent(detail) {
     contexts: { chunk }
   };
 }
+export function toNotStaleBreadcrumb(detail) {
+  const fields = detail;
+  const data = {};
+  const error = summarizeError(fields.error);
+  if (error !== void 0) {
+    const message = oneLine(error.message);
+    data.error = error.name === void 0 ? { message } : { name: oneLine(error.name), message };
+  }
+  if (Array.isArray(fields.probes)) {
+    data.probes = fields.probes.filter((probe) => typeof probe === "string");
+  }
+  if (typeof fields.buildId === "string") {
+    data.buildId = fields.buildId;
+  }
+  return { category: NOT_STALE_CATEGORY, level: "warning", message: NOT_STALE_MESSAGE, data };
+}
 export function isChunkReloadBlockedEvent(event) {
   return event.tags?.[CHUNK_REASON_TAG] !== void 0;
 }
-export function createChunkReloadBlockedReporter(capture) {
+export function createChunkReloadBlockedReporter(sdk) {
   const reported = /* @__PURE__ */ new Set();
   return (detail) => {
     if (!isChunkReloadBlockedDetail(detail) || detail.reason === "retry-failed" || reported.has(detail.reason)) {
       return;
     }
     reported.add(detail.reason);
-    capture(toChunkReloadBlockedEvent(detail));
+    if (detail.reason === "not-stale") {
+      sdk.addBreadcrumb(toNotStaleBreadcrumb(detail));
+      return;
+    }
+    sdk.captureEvent(toChunkReloadBlockedEvent(detail));
   };
 }
-export function listenChunkReloadBlocked(capture, target = globalThis) {
-  const report = createChunkReloadBlockedReporter(capture);
+export function listenChunkReloadBlocked(sdk, target = globalThis) {
+  const report = createChunkReloadBlockedReporter(sdk);
   function handler(event) {
     report(event.detail);
   }

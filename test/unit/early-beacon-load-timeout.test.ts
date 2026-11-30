@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { listenChunkReloadBlocked } from '../../src/runtime/utils/chunk-reload-report'
 import { toLoadTimeoutEvent, type LoadTimeoutDetail } from '../../src/runtime/utils/load-timeout-report'
+import { createSdkSpies } from './helpers/chunk-reload-sdk'
 import { DSN, IPHONE_UA, PAGE, TUNNEL, beaconEnvelope, boot, parseEnvelope } from './helpers/early-beacon-page'
 import {
   BOOT_DETAIL,
@@ -327,41 +328,39 @@ describe('ранний beacon: watchdog совпадает с SDK-мапинго
 describe('SDK-путь: watchdog не отправляется', () => {
   it('подписка SDK-пути — только на app:chunk-reload-blocked', () => {
     const target = new FakeTarget()
-    const captured: Event[] = []
 
-    listenChunkReloadBlocked((event) => {
-      captured.push(event)
-    }, target)
+    listenChunkReloadBlocked(createSdkSpies(), target)
 
     expect([...target.listeners.keys()]).toEqual(['app:chunk-reload-blocked'])
   })
 
-  it('событие app:load-timeout SDK-путь не отправляет (дубля не будет)', () => {
+  it('событие app:load-timeout SDK-путь не отправляет (дубля не будет): ни события, ни breadcrumb', () => {
     const target = new FakeTarget()
-    const captured: Event[] = []
+    const sdk = createSdkSpies()
 
-    listenChunkReloadBlocked((event) => {
-      captured.push(event)
-    }, target)
+    listenChunkReloadBlocked(sdk, target)
     target.dispatch('app:load-timeout', DETAIL)
 
-    expect(captured).toHaveLength(0)
+    expect(sdk.captureEvent).not.toHaveBeenCalled()
+    expect(sdk.addBreadcrumb).not.toHaveBeenCalled()
   })
 
-  it('событие app:chunk-reload-blocked SDK-путь по-прежнему отправляет', () => {
+  it('событие app:chunk-reload-blocked SDK-путь по-прежнему обрабатывает: cooldown — событием, not-stale — breadcrumb', () => {
     const target = new FakeTarget()
-    const captured: Event[] = []
+    const sdk = createSdkSpies()
 
-    const stop = listenChunkReloadBlocked((event) => {
-      captured.push(event)
-    }, target)
+    const stop = listenChunkReloadBlocked(sdk, target)
+    target.dispatch('app:chunk-reload-blocked', { reason: 'cooldown', buildId: 'b-1' })
     target.dispatch('app:chunk-reload-blocked', { reason: 'not-stale', buildId: 'b-1', probes: [] })
 
-    expect(captured).toHaveLength(1)
-    expect(captured[0]?.fingerprint).toEqual(['chunk-reload-blocked', 'not-stale'])
+    expect(sdk.captureEvent).toHaveBeenCalledTimes(1)
+    expect(sdk.captureEvent.mock.calls[0]?.[0].fingerprint).toEqual(['chunk-reload-blocked', 'cooldown'])
+    expect(sdk.addBreadcrumb).toHaveBeenCalledTimes(1)
+    expect(sdk.addBreadcrumb.mock.calls[0]?.[0]).toMatchObject({ category: 'chunk-reload', level: 'warning' })
 
     stop()
-    target.dispatch('app:chunk-reload-blocked', { reason: 'cooldown', buildId: 'b-2' })
-    expect(captured).toHaveLength(1)
+    target.dispatch('app:chunk-reload-blocked', { reason: 'no-build-id' })
+    expect(sdk.captureEvent).toHaveBeenCalledTimes(1)
+    expect(sdk.addBreadcrumb).toHaveBeenCalledTimes(1)
   })
 })

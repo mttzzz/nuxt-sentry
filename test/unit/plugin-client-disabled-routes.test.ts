@@ -24,10 +24,12 @@ async function runPlugin(options: { disabledRoutes: string[]; pathname: string }
   vi.resetModules()
   const spies = {
     init: vi.fn(),
+    captureEvent: vi.fn(),
+    addBreadcrumb: vi.fn(),
     captureException: vi.fn(),
     loadSessionReplay: vi.fn(() => Promise.resolve()),
     createStaleChunkFilter: vi.fn(() => () => null),
-    addEventListener: vi.fn(),
+    addEventListener: vi.fn<(type: string, listener: (event: { detail: unknown }) => void) => void>(),
   }
   const hooks = new Map<string, Hook>()
   const nuxtApp = {
@@ -42,7 +44,8 @@ async function runPlugin(options: { disabledRoutes: string[]; pathname: string }
   vi.stubGlobal('addEventListener', spies.addEventListener)
   vi.doMock('@sentry/vue', () => ({
     init: spies.init,
-    captureEvent: vi.fn(),
+    captureEvent: spies.captureEvent,
+    addBreadcrumb: spies.addBreadcrumb,
     captureException: spies.captureException,
     browserTracingIntegration: vi.fn(() => ({ name: 'BrowserTracing' })),
     vueIntegration: vi.fn(() => ({ name: 'Vue' })),
@@ -144,4 +147,45 @@ describe('клиентский плагин: любой другой докум�
 
     expect(spies.captureException).toHaveBeenCalledTimes(2)
   })
+})
+
+describe('клиентский плагин: отчёты guard о сбое чанка уходят по назначению', () => {
+  /* Слушатель `app:chunk-reload-blocked`, который плагин повесил на window, получает CustomEvent guard'а с этим detail. */
+  async function dispatchBlocked(detail: unknown) {
+    const { spies } = await runPlugin({ disabledRoutes: [], pathname: '/' })
+    const [, listener] = spies.addEventListener.mock.calls.find(([type]) => type === 'app:chunk-reload-blocked') ?? []
+
+    listener?.({ detail })
+    return spies
+  }
+
+  it('not-stale — breadcrumb в Sentry, события нет', async () => {
+    const spies = await dispatchBlocked({
+      reason: 'not-stale',
+      error: new TypeError('Failed to fetch dynamically imported module: https://cdn-ai.pushka.biz/_nuxt/Dxf3k1.js'),
+      probes: ['b-1', 'b-1', '', 'b-1'],
+      buildId: 'b-1',
+    })
+
+    expect(spies.addBreadcrumb).toHaveBeenCalledTimes(1)
+    expect(spies.addBreadcrumb).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'chunk-reload',
+        level: 'warning',
+        message: 'Чанк не загрузился, билд актуален',
+      }),
+    )
+    expect(spies.captureEvent).not.toHaveBeenCalled()
+  })
+
+  it.each(['circuit-breaker', 'cooldown', 'no-build-id'])(
+    '%s — событие в Sentry, breadcrumb не пишется',
+    async (reason) => {
+      const spies = await dispatchBlocked({ reason })
+
+      expect(spies.captureEvent).toHaveBeenCalledTimes(1)
+      expect(spies.captureEvent).toHaveBeenCalledWith(expect.objectContaining({ tags: { 'chunk.reason': reason } }))
+      expect(spies.addBreadcrumb).not.toHaveBeenCalled()
+    },
+  )
 })
