@@ -5,9 +5,11 @@
  * него. Печатает JSON-сводку в stdout.
  *
  * Режим — первый аргумент:
- *   module   — опции модуля (buildServerSentryOptions), как в instrument.server.ts;
+ *   module   — опции модуля (buildServerSentryOptions), как в instrument.server.ts: спаны выключены;
  *   defaults — дефолтные интеграции SDK и одна наша: опции модуля не нужны;
  *   bare     — `defaultIntegrations: false` и одна наша, как chassis `initSentry` у сервисов (нет и спана http.server).
+ * Режимы defaults и bare — чужой init, не модуля: трейсы в нём включены с нулевой долей. Интеграция OtelEventTrace обязана
+ * работать и при включённых спанах (эти режимы), и при выключенных (module).
  *
  * Запускается ПОД BUN отдельным процессом: Sentry.init патчит Bun.serve и globalThis.fetch на весь процесс, менеджер
  * контекста OTel — глобальный, и в воркере vitest этого делать нельзя. Приёмник создаётся ДО init — его Bun.serve
@@ -30,8 +32,9 @@ interface Summary {
   /* trace_id и id спана, которые прислал «браузер» в заголовке sentry-trace. */
   browser: SpanIds
   integrations: string[]
-  /* Что видел обработчик запроса: активный OTel-спан (если он создан) и активный спан самого Sentry (http.server). */
-  cases: Record<string, { otel?: SpanIds; sentry?: SpanIds }>
+  /* Что видел обработчик запроса: активный OTel-спан (если он создан) и trace_id, который Sentry ведёт для запроса
+     (`getTraceData`: на запрос с sentry-trace браузера — его trace_id, иначе свежий; спанов Sentry без трассировки нет). */
+  cases: Record<string, { otel?: SpanIds; sentryTraceId?: string }>
   events: {
     message?: string
     exceptionValue?: string
@@ -68,10 +71,6 @@ if (mode === 'module') {
       dsn,
       release: 'otel-trace-test',
       enabled: true,
-      cachePrefix: 'otel-trace:',
-      tracesSampleRate: 0,
-      queueTracesSampleRate: 0,
-      ignoredRoutes: [],
     }),
   })
 } else if (mode === 'defaults') {
@@ -123,7 +122,8 @@ const app = Bun.serve({
   fetch(request) {
     const url = new URL(request.url)
     const label = url.searchParams.get('case') ?? 'unknown'
-    const seen: Summary['cases'][string] = { sentry: toIds(Sentry.getActiveSpan()?.spanContext()) }
+    /* `sentry-trace` — `<trace_id>-<span_id>[-<sampled>]`. */
+    const seen: Summary['cases'][string] = { sentryTraceId: Sentry.getTraceData()['sentry-trace']?.split('-')[0] }
     cases[label] = seen
     if (url.pathname === '/inside') {
       /* Как withRequestSpan ядра: корневой спан запроса, активный на время обработки. */

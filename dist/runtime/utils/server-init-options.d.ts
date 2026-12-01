@@ -4,13 +4,8 @@ export interface ServerInitInput {
     dsn: string;
     release: string | undefined;
     enabled: boolean;
-    cachePrefix: string;
-    tracesSampleRate: number;
-    queueTracesSampleRate: number;
-    ignoredRoutes: readonly string[];
 }
-export declare function canSampleTraces(input: Pick<ServerInitInput, 'tracesSampleRate' | 'queueTracesSampleRate'>): boolean;
-export declare function buildServerIntegrations(defaults: Integration[], cachePrefix: string, tracing: boolean): Integration[];
+export declare function buildServerIntegrations(defaults: Integration[]): Integration[];
 export type ServerSentryOptions = BunOptions & {
     enableRuntimeChannelInjection: boolean;
 };

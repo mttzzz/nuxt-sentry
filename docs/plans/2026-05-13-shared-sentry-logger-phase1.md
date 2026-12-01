@@ -1,5 +1,7 @@
 # Shared Sentry/Logger Module — Phase 1: pkg release v0.3.0
 
+> **Поправка 2026-12-01 (2.0.0):** исторический план релиза 0.3.0. Код и тесты ниже описывают `/cron` (`withCronMonitor`), `/queue` (`instrumentQueueProducer`, спаны, `continueTrace`) и `defineSentryTask` со спанами и `withMonitor`; в 2.0.0 трассировка и Sentry Crons убраны целиком — что осталось и как мигрировать, см. README («Версия 2.0: без трассировки и Sentry Crons»).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Расширить `@mttzzz/nuxt-sentry` до v0.3.0: добавить sub-path exports `/logger`, `/logger/client`, `/cron`, `/queue`, `/task`, расширить `captureNitroError` опциями `errorReportFilter` + `errorReportEnricher`, auto-import logger/cron/task на server, выложить `dist/`. Цель — закрыть копипасту `logger/sentry-cron/sentry-queue/define-sentry-task` в трёх Nuxt-проектах.

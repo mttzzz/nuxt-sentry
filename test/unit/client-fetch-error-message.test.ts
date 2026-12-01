@@ -9,7 +9,7 @@ import { buildClientSentryOptions } from '../../src/runtime/utils/client-init-op
  * «NetworkError when attempting to fetch resource.», Chrome «Failed to fetch»; AI SDK сравнивает с 'load failed').
  * Sentry 11 по умолчанию дописывает хост прямо в error.message пропатченного fetch — и для относительных URL
  * (`/api/chat`), на 10.x суффикса у них не было. Опыт на настоящем патче fetch: опции собирает модуль, патч ставит
- * настоящий SDK (его обработчики — те, что ставят browserTracing и breadcrumbs).
+ * настоящий SDK (его обработчик fetch — тот, что ставит, например, breadcrumbsIntegration).
  *
  * Патч fetch ставится один раз на модуль @sentry/core (флаг instrumented), поэтому всё в одном файле, и этот
  * файл — единственный с настоящим патчем.
@@ -17,17 +17,14 @@ import { buildClientSentryOptions } from '../../src/runtime/utils/client-init-op
 
 const BASE = {
   app: undefined,
-  router: undefined,
   dsn: 'https://key@o0.ingest.sentry.io/1',
   release: 'fetch-error-test',
   tunnel: '/api/sentry-tunnel',
   enabled: true,
-  tracesSampleRate: 0,
   replaysSessionSampleRate: 0,
   replaysOnErrorSampleRate: 0,
   ignoreErrors: [],
   beforeSend: (event: Sentry.ErrorEvent) => event,
-  tracePropagationTargets: [/^\/api\//u],
 } satisfies Parameters<typeof buildClientSentryOptions>[0]
 
 const NATIVE_FAILURES = ['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.']
@@ -52,7 +49,7 @@ beforeAll(() => {
   )
   Sentry.init({
     ...buildClientSentryOptions(BASE),
-    /* Интеграции приложения (Vue, роутер, tracing) тут не нужны: патч fetch ставим тем же вызовом, что и они. */
+    /* Интеграции приложения (Vue, console, сессии) тут не нужны: патч fetch ставим тем же вызовом, что и они. */
     integrations: [],
     defaultIntegrations: false,
     transport: () => ({

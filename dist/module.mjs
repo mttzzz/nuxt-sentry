@@ -9,7 +9,7 @@ import { buildTunnelIngestUrl } from '../dist/runtime/utils/tunnel-ingest-url.js
 import { readdir, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 
-const version = "1.1.0";
+const version = "2.0.0";
 
 function resolveSourcePath(userPath, rootDir, srcDir) {
   let absolute;
@@ -310,14 +310,10 @@ function setupDeferredUpload({ nuxt, ...options }) {
 const DEFAULTS = {
   org: "pushka-biz",
   tunnelEndpoint: "/api/sentry-tunnel",
-  tracesSampleRate: 0.1,
-  queueTracesSampleRate: 0.1,
   replay: true,
   replaysSessionSampleRate: 0.1,
   replaysOnErrorSampleRate: 0.1,
-  tracePropagationTargets: [/^\/api\//u],
   additionalIgnorePatterns: [],
-  ignoredRoutes: ["/api/sentry-tunnel", "/_nuxt", "/api/ws", "/api/health", "/__nuxt_error"],
   excludeLocalhostInProd: true,
   clientDisabledRoutes: []
 };
@@ -326,7 +322,7 @@ const module$1 = defineNuxtModule({
     name: "@mttzzz/nuxt-sentry",
     configKey: "sentry",
     /*
-     * Nuxt ≥ 4.7 и Nitro 3: серверный код модуля — плагины Nitro 3 (`nitro3`) и обработчик на `nuxt/server`. Модуль 1.x не
+     * Nuxt ≥ 4.7 и Nitro 3: серверный код модуля — плагины Nitro 3 (`nitro3`) и обработчик на `nuxt/server`. Модуль с 1.0 не
      * содержит ветки под Nitro 2 (nitropack); проекты на Nitro 2 остаются на 0.x. `server: 'nitro3'` — декларация для слоя
      * совместимости Nuxt (nitroLegacy): код модуля написан под Nitro 3 и обёртки h3 v1 ему не нужны.
      */
@@ -337,14 +333,10 @@ const module$1 = defineNuxtModule({
     const resolver = createResolver(import.meta.url);
     if (getNitroVersion(nuxt) !== 3) {
       throw new Error(
-        "[nuxt-sentry] \u043C\u043E\u0434\u0443\u043B\u044C 1.x \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 Nitro 3: \u0434\u043E\u0431\u0430\u0432\u044C\u0442\u0435 `nitro` \u0432 dependencies \u043F\u0440\u043E\u0435\u043A\u0442\u0430 (Nuxt \u2265 4.7 \u0432\u044B\u0431\u0435\u0440\u0435\u0442 Nitro 3 \u043F\u043E package.json). \u041F\u0440\u043E\u0435\u043A\u0442\u0443 \u043D\u0430 Nitro 2 (nitropack) \u043D\u0443\u0436\u0435\u043D @mttzzz/nuxt-sentry 0.x."
+        "[nuxt-sentry] \u043C\u043E\u0434\u0443\u043B\u044C \u2265 1.0 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 Nitro 3: \u0434\u043E\u0431\u0430\u0432\u044C\u0442\u0435 `nitro` \u0432 dependencies \u043F\u0440\u043E\u0435\u043A\u0442\u0430 (Nuxt \u2265 4.7 \u0432\u044B\u0431\u0435\u0440\u0435\u0442 Nitro 3 \u043F\u043E package.json). \u041F\u0440\u043E\u0435\u043A\u0442\u0443 \u043D\u0430 Nitro 2 (nitropack) \u043D\u0443\u0436\u0435\u043D @mttzzz/nuxt-sentry 0.x."
       );
     }
     addServerImports([
-      {
-        name: "instrumentPostgresJs",
-        from: resolver.resolve("./runtime/utils/instrument-postgres-js")
-      },
       {
         name: "createLogger",
         from: resolver.resolve("./runtime/utils/logger")
@@ -352,10 +344,6 @@ const module$1 = defineNuxtModule({
       {
         name: "createLoggerWithSink",
         from: resolver.resolve("./runtime/utils/logger")
-      },
-      {
-        name: "withCronMonitor",
-        from: resolver.resolve("./runtime/utils/sentry-cron")
       },
       {
         name: "defineSentryTask",
@@ -371,23 +359,15 @@ const module$1 = defineNuxtModule({
     if (!opts.project) {
       throw new Error("[nuxt-sentry] `sentry.project` is required.");
     }
-    if (!opts.cachePrefix) {
-      throw new Error("[nuxt-sentry] `sentry.cachePrefix` is required.");
-    }
     const resolved = {
       dsn: opts.dsn,
       project: opts.project,
-      cachePrefix: opts.cachePrefix,
       org: opts.org ?? DEFAULTS.org,
       tunnelEndpoint: opts.tunnelEndpoint ?? DEFAULTS.tunnelEndpoint,
-      tracesSampleRate: opts.tracesSampleRate ?? DEFAULTS.tracesSampleRate,
-      queueTracesSampleRate: opts.queueTracesSampleRate ?? DEFAULTS.queueTracesSampleRate,
       replay: opts.replay ?? DEFAULTS.replay,
       replaysSessionSampleRate: opts.replaysSessionSampleRate ?? DEFAULTS.replaysSessionSampleRate,
       replaysOnErrorSampleRate: opts.replaysOnErrorSampleRate ?? DEFAULTS.replaysOnErrorSampleRate,
-      tracePropagationTargets: opts.tracePropagationTargets ?? DEFAULTS.tracePropagationTargets,
       additionalIgnorePatterns: opts.additionalIgnorePatterns ?? DEFAULTS.additionalIgnorePatterns,
-      ignoredRoutes: opts.ignoredRoutes ?? DEFAULTS.ignoredRoutes,
       excludeLocalhostInProd: opts.excludeLocalhostInProd ?? DEFAULTS.excludeLocalhostInProd,
       client: { disabledRoutes: opts.client?.disabledRoutes ?? DEFAULTS.clientDisabledRoutes }
     };
@@ -399,14 +379,10 @@ const module$1 = defineNuxtModule({
     const publicConfig = {
       dsn: resolved.dsn,
       project: resolved.project,
-      cachePrefix: resolved.cachePrefix,
       org: resolved.org,
       tunnelEndpoint: resolved.tunnelEndpoint,
-      tracesSampleRate: resolved.tracesSampleRate,
-      queueTracesSampleRate: resolved.queueTracesSampleRate,
       replaysSessionSampleRate: resolved.replaysSessionSampleRate,
       replaysOnErrorSampleRate: resolved.replaysOnErrorSampleRate,
-      ignoredRoutes: resolved.ignoredRoutes,
       excludeLocalhostInProd: resolved.excludeLocalhostInProd,
       release
     };
@@ -420,14 +396,9 @@ const module$1 = defineNuxtModule({
       getContents: () => [
         `export const dsn = ${serializeBuildLiteral(resolved.dsn)}`,
         `export const project = ${serializeBuildLiteral(resolved.project)}`,
-        `export const cachePrefix = ${serializeBuildLiteral(resolved.cachePrefix)}`,
         `export const tunnelIngestUrl = ${serializeBuildLiteral(tunnelIngestUrl)}`,
-        `export const tracesSampleRate = ${serializeBuildLiteral(resolved.tracesSampleRate)}`,
-        `export const ignoredRoutes = ${serializeBuildLiteral(resolved.ignoredRoutes)}`,
-        `export const tracePropagationTargets = ${serializeBuildLiteral(resolved.tracePropagationTargets)}`,
         `export const additionalIgnorePatterns = ${serializeBuildLiteral(resolved.additionalIgnorePatterns)}`,
         `export const disabledRoutes = ${serializeBuildLiteral(resolved.client.disabledRoutes)}`,
-        `export const queueTracesSampleRate = ${serializeBuildLiteral(resolved.queueTracesSampleRate)}`,
         `export const release = ${serializeBuildLiteral(release)}`,
         `export const instrumentInjected = ${serializeBuildLiteral(instrumentServer)}`,
         ""

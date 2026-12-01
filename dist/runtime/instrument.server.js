@@ -15,11 +15,7 @@ Sentry.init(
     enabled: shouldEnableServerSentry({
       nodeEnv: readEnvVolatile("NODE_ENV"),
       sentryDisabled: readEnvVolatile("SENTRY_DISABLED")
-    }),
-    cachePrefix: config.cachePrefix,
-    tracesSampleRate: config.tracesSampleRate,
-    queueTracesSampleRate: config.queueTracesSampleRate,
-    ignoredRoutes: config.ignoredRoutes
+    })
   })
 );
 markServerInstrumented();

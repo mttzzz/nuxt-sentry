@@ -1,17 +1,13 @@
 /*
  * Server Sentry init. Модуль подключает этот файл к сборке Nitro отдельным входом `instrument.server.mjs` (src/server-build.ts):
- * первый импорт главного entry — он, раньше любого application code, и Sentry успевает обернуть Bun.serve и redis. Механизм
+ * первый импорт главного entry — он, раньше любого application code, и Sentry успевает обернуть Bun.serve. Механизм
  * один для rolldown, rollup и bun: чанк, который до Nitro 3 эмитил Rollup-плагин модуля, bun-сборщик эмитить не умеет.
  *
- * Project-specific значения (DSN, cachePrefix, tracesSampleRate, ignoredRoutes, release) читаются из `#nuxt-sentry/config`
+ * Project-specific значения (DSN, release) читаются из `#nuxt-sentry/config`
  * (шаблон `.nuxt/nuxt-sentry-build-config.mjs`, листовой модуль без импортов): он общий для обоих входов сборки, цикла и TDZ нет.
  *
  * Сами опции собирает utils/server-init-options.ts (чистая функция: итоговая конфигурация
  * проверяется в тестах настоящим SDK; здесь остаются только чтение конфига и побочные эффекты).
- *
- * DB-инструментация (postgres-js) выполняется НЕ здесь, а ручным вызовом
- * `instrumentPostgresJs(client)` в `server/db/client.ts` консьюмера: Nitro бандлит `postgres`
- * в один файл, и автоматическому патчу модуля там нечего подменять. Подробнее: runtime/utils/instrument-postgres-js.ts.
  */
 
 import * as Sentry from '@sentry/bun'
@@ -26,10 +22,6 @@ import { buildServerSentryOptions } from './utils/server-init-options'
 interface InstrumentBuildConfig {
   dsn: string
   release: string | undefined
-  cachePrefix: string
-  tracesSampleRate: number
-  queueTracesSampleRate: number
-  ignoredRoutes: string[]
 }
 
 const config = buildConfig as unknown as InstrumentBuildConfig
@@ -61,10 +53,6 @@ Sentry.init(
       nodeEnv: readEnvVolatile('NODE_ENV'),
       sentryDisabled: readEnvVolatile('SENTRY_DISABLED'),
     }),
-    cachePrefix: config.cachePrefix,
-    tracesSampleRate: config.tracesSampleRate,
-    queueTracesSampleRate: config.queueTracesSampleRate,
-    ignoredRoutes: config.ignoredRoutes,
   }),
 )
 
