@@ -13,6 +13,5 @@ export default defineNuxtConfig({
   sentry: {
     dsn: 'https://test-key@o0.ingest.sentry.io/9999',
     project: 'fixture-sourcemaps-deferred',
-    cachePrefix: 'fixture-sourcemaps-deferred-cache:',
   },
 })

@@ -1,7 +1,7 @@
 {
   "name": "@mttzzz/nuxt-sentry",
-  "version": "1.1.0",
-  "description": "Nuxt 4.7+ module for Nitro v3 (nitro, not nitropack): shared Sentry boilerplate (Bun server init, client init, nitro error capture, tunnel, portable postgres-js instrumentation)",
+  "version": "2.0.0",
+  "description": "Nuxt 4.7+ module for Nitro v3 (nitro, not nitropack): shared Sentry boilerplate for error capture only, no tracing (Bun server init, client init, nitro error capture, tunnel, logger)",
   "license": "MIT",
   "repository": "github:mttzzz/nuxt-sentry",
   "bin": {
@@ -27,10 +27,6 @@
       "types": "./dist/types.d.mts",
       "import": "./dist/module.mjs"
     },
-    "./utils": {
-      "types": "./dist/runtime/utils/instrument-postgres-js.d.ts",
-      "import": "./dist/runtime/utils/instrument-postgres-js.js"
-    },
     "./logger": {
       "types": "./dist/runtime/utils/logger.d.ts",
       "import": "./dist/runtime/utils/logger.js"
@@ -38,10 +34,6 @@
     "./logger/client": {
       "types": "./dist/runtime/utils/client-logger.d.ts",
       "import": "./dist/runtime/utils/client-logger.js"
-    },
-    "./cron": {
-      "types": "./dist/runtime/utils/sentry-cron.d.ts",
-      "import": "./dist/runtime/utils/sentry-cron.js"
     },
     "./queue": {
       "types": "./dist/runtime/utils/sentry-queue.d.ts",

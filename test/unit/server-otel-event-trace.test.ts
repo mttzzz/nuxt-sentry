@@ -11,14 +11,18 @@ import { beforeAll, describe, expect, it } from 'vitest'
  * globalThis.fetch на весь процесс, менеджер контекста OTel — глобальный.
  *
  * На 10.x событие внутри активного OTel-спана несло его trace_id и span_id (setupEventContextTrace из
- * @sentry/opentelemetry); на 11 без интеграции OtelEventTrace — trace браузера (входящий `sentry-trace`) или
- * http.server-спана Sentry. Источник trace_id события:
+ * @sentry/opentelemetry); на 11 без интеграции OtelEventTrace — trace браузера (входящий `sentry-trace`) или trace
+ * запроса, который ведёт сам Sentry. Источник trace_id события:
  *
  *   сценарий                                      10.x         11 без интеграции     с OtelEventTrace
  *   (а) в OTel-спане, sentry-trace браузера       OTel-спан    браузер               OTel-спан
- *   (б) в OTel-спане, без sentry-trace            OTel-спан    http.server Sentry    OTel-спан
+ *   (б) в OTel-спане, без sentry-trace            OTel-спан    trace Sentry          OTel-спан
  *   (в) вне спана, sentry-trace браузера          браузер      браузер               браузер
- *   (г) вне спана, без sentry-trace               http.server  http.server Sentry    http.server Sentry
+ *   (г) вне спана, без sentry-trace               http.server  trace Sentry          trace Sentry
+ *
+ * Трассировки в модуле нет, поэтому «trace Sentry» — не trace http.server-спана (спанов нет), а trace запроса, который
+ * Sentry ведёт без спанов: на запрос с `sentry-trace` — trace_id и parent_span_id браузера, иначе новый trace_id; span_id
+ * такого события случайный.
  */
 
 interface SpanIds {
@@ -40,7 +44,7 @@ interface OtelTrace {
   mode: string
   browser: SpanIds
   integrations: string[]
-  cases: Record<string, { otel?: SpanIds; sentry?: SpanIds }>
+  cases: Record<string, { otel?: SpanIds; sentryTraceId?: string }>
   events: TrafficEvent[]
 }
 
@@ -74,13 +78,13 @@ function eventTitled(run: OtelTrace, title: string): TrafficEvent {
   return found
 }
 
-/* Что видел обработчик запроса сценария: активный OTel-спан (его нет в сценариях «вне спана») и http.server-спан Sentry. */
-function seenBy(run: OtelTrace, label: string): { otel: SpanIds | undefined; sentry: SpanIds } {
+/* Что видел обработчик запроса сценария: активный OTel-спан (его нет в сценариях «вне спана») и trace_id Sentry. */
+function seenBy(run: OtelTrace, label: string): { otel: SpanIds | undefined; sentryTraceId: string } {
   const seen = run.cases[label]
-  if (seen?.sentry === undefined) {
-    throw new Error(`обработчик «${label}» не записал спан Sentry: ${JSON.stringify(run.cases)}`)
+  if (seen?.sentryTraceId === undefined) {
+    throw new Error(`обработчик «${label}» не записал trace_id Sentry: ${JSON.stringify(run.cases)}`)
   }
-  return { otel: seen.otel, sentry: seen.sentry }
+  return { otel: seen.otel, sentryTraceId: seen.sentryTraceId }
 }
 
 function otelOf(run: OtelTrace, label: string): SpanIds {
@@ -126,47 +130,47 @@ describe('серверный Sentry: trace_id события внутри OTel-�
   it('(а) в спане, запрос с sentry-trace браузера → trace_id и span_id OTel-спана, а не браузера', () => {
     const moduleRun = runOf('module')
     const otel = otelOf(moduleRun, 'inside-with')
-    const { sentry } = seenBy(moduleRun, 'inside-with')
+    const { sentryTraceId } = seenBy(moduleRun, 'inside-with')
     const context = eventTitled(moduleRun, 'inside-with:message').trace
     /* Предпосылка: Sentry продолжил trace браузера, так что без интеграции событие несло бы его. */
-    expect(sentry.traceId).toBe(moduleRun.browser.traceId)
+    expect(sentryTraceId).toBe(moduleRun.browser.traceId)
     expect(otel.traceId).not.toBe(moduleRun.browser.traceId)
     expect(context?.trace_id).toBe(otel.traceId)
     expect(context?.span_id).toBe(otel.spanId)
-    /* Контекст не смешан с http.server-спаном: его parent_span_id (спан браузера) у спана chassis не бывает. */
+    /* Контекст не смешан с контекстом запроса Sentry: его parent_span_id (спан браузера) у спана chassis не бывает. */
     expect(context?.parent_span_id).toBeUndefined()
   })
 
-  it('(б) в спане, запрос без sentry-trace → trace_id и span_id OTel-спана, а не http.server-спана Sentry', () => {
+  it('(б) в спане, запрос без sentry-trace → trace_id и span_id OTel-спана, а не trace запроса Sentry', () => {
     const moduleRun = runOf('module')
     const otel = otelOf(moduleRun, 'inside-without')
-    const { sentry } = seenBy(moduleRun, 'inside-without')
+    const { sentryTraceId } = seenBy(moduleRun, 'inside-without')
     const context = eventTitled(moduleRun, 'inside-without:message').trace
-    expect(otel.traceId).not.toBe(sentry.traceId)
+    expect(otel.traceId).not.toBe(sentryTraceId)
     expect(context?.trace_id).toBe(otel.traceId)
     expect(context?.span_id).toBe(otel.spanId)
     expect(context?.parent_span_id).toBeUndefined()
   })
 
-  it('(в) вне спана, запрос с sentry-trace браузера → trace_id браузера, как на 10.x', () => {
+  it('(в) вне спана, запрос с sentry-trace браузера → trace_id и parent_span_id браузера, как на 10.x', () => {
     const moduleRun = runOf('module')
-    const { otel, sentry } = seenBy(moduleRun, 'outside-with')
+    const { otel, sentryTraceId } = seenBy(moduleRun, 'outside-with')
     const context = eventTitled(moduleRun, 'outside-with:message').trace
     expect(otel).toBeUndefined()
     expect(context?.trace_id).toBe(moduleRun.browser.traceId)
-    expect(context?.span_id).toBe(sentry.spanId)
+    expect(context?.trace_id).toBe(sentryTraceId)
     expect(context?.parent_span_id).toBe(moduleRun.browser.spanId)
   })
 
-  it('(г) вне спана, запрос без sentry-trace → trace_id есть и это trace http.server-спана Sentry', () => {
+  it('(г) вне спана, запрос без sentry-trace → trace_id есть и это trace запроса, который ведёт Sentry', () => {
     const moduleRun = runOf('module')
-    const { otel, sentry } = seenBy(moduleRun, 'outside-without')
+    const { otel, sentryTraceId } = seenBy(moduleRun, 'outside-without')
     const context = eventTitled(moduleRun, 'outside-without:message').trace
     expect(otel).toBeUndefined()
     expect(context?.trace_id).toMatch(/^[0-9a-f]{32}$/u)
-    expect(context?.trace_id).toBe(sentry.traceId)
+    expect(context?.trace_id).toBe(sentryTraceId)
     expect(context?.trace_id).not.toBe(moduleRun.browser.traceId)
-    expect(context?.span_id).toBe(sentry.spanId)
+    expect(context?.parent_span_id).toBeUndefined()
   })
 })
 
@@ -181,11 +185,10 @@ describe('серверный Sentry: OtelEventTrace — пути захвата,
   it('вне спана captureException и console.error остаются на trace Sentry — как captureMessage', () => {
     const moduleRun = runOf('module')
     for (const label of ['outside-with', 'outside-without']) {
-      const { sentry } = seenBy(moduleRun, label)
+      const { sentryTraceId } = seenBy(moduleRun, label)
       for (const kind of ['message', 'exception', 'console']) {
         expect(eventTitled(moduleRun, `${label}:${kind}`).trace, `${label}:${kind}`).toMatchObject({
-          trace_id: sentry.traceId,
-          span_id: sentry.spanId,
+          trace_id: sentryTraceId,
         })
       }
     }
@@ -193,11 +196,9 @@ describe('серверный Sentry: OtelEventTrace — пути захвата,
 
   it('активный OTel-спан с невалидным контекстом (нули) → событие не трогаем: trace Sentry, как вне спана', () => {
     const moduleRun = runOf('module')
-    const { sentry } = seenBy(moduleRun, 'invalid-with')
     for (const kind of ['message', 'exception', 'console']) {
       expect(eventTitled(moduleRun, `invalid-with:${kind}`).trace, kind).toMatchObject({
         trace_id: moduleRun.browser.traceId,
-        span_id: sentry.spanId,
         parent_span_id: moduleRun.browser.spanId,
       })
     }

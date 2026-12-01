@@ -52,10 +52,6 @@ describe('серверный beforeSend модуля: эхо необработ�
     dsn: 'http://key@127.0.0.1:9/1',
     release: undefined,
     enabled: true,
-    cachePrefix: 'test:',
-    tracesSampleRate: 0,
-    queueTracesSampleRate: 0,
-    ignoredRoutes: [],
   })
 
   it('эхо отбрасывается, обычное консольное событие остаётся', async () => {

@@ -1,8 +1,8 @@
 import * as Sentry from '@sentry/vue'
 
-import { defineNuxtPlugin, useRouter, useRuntimeConfig } from '#app'
+import { defineNuxtPlugin, useRuntimeConfig } from '#app'
 // @ts-expect-error virtual module emitted by module.ts via addTemplate + alias
-import { additionalIgnorePatterns, disabledRoutes, tracePropagationTargets } from '#nuxt-sentry/config'
+import { additionalIgnorePatterns, disabledRoutes } from '#nuxt-sentry/config'
 // @ts-expect-error virtual module: реэкспорт utils/session-replay либо no-op при `sentry.replay: false`
 import { loadSessionReplay } from '#nuxt-sentry/replay'
 
@@ -15,8 +15,9 @@ import { shouldEnableClientSentry } from './utils/sentry-enabled'
 
 /*
  * Client-side Sentry init (issues-first observability, см.
- * docs/specs/2026-06-18-issues-first-observability-design.md): browserTracing/Vue
- * + captureConsoleIntegration (любой console.warn/error → Issue с полным контекстом).
+ * docs/specs/2026-06-18-issues-first-observability-design.md): Vue
+ * + captureConsoleIntegration (любой console.warn/error → Issue с полным контекстом). Трассировки нет (browser tracing не
+ * подключается, sample rate трейсов не задан): спаны и транзакции в браузере выключены.
  * Опции собирает utils/client-init-options.ts (политика данных — utils/data-collection.ts); Sentry Logs
  * не включены: в коде нет Sentry.logger/consoleLoggingIntegration, а опции enableLogs в 11 больше нет.
  *
@@ -62,7 +63,6 @@ export default defineNuxtPlugin(async (nuxtApp) => {
   const { createSentryStaleChunkFilter } = await import('@mttzzz/nuxt-stale-deploy-guard/sentry')
 
   const config = useRuntimeConfig().public.sentry!
-  const router = useRouter()
   const extraIgnore = additionalIgnorePatterns as (string | RegExp)[]
   const staleChunkFilter = createSentryStaleChunkFilter()
 
@@ -75,7 +75,6 @@ export default defineNuxtPlugin(async (nuxtApp) => {
   Sentry.init(
     buildClientSentryOptions({
       app: nuxtApp.vueApp,
-      router,
       dsn: config.dsn,
       release: config.release,
       tunnel: config.tunnelEndpoint,
@@ -85,12 +84,10 @@ export default defineNuxtPlugin(async (nuxtApp) => {
         hostname: globalThis.location.hostname,
         excludeLocalhost: config.excludeLocalhostInProd,
       }),
-      tracesSampleRate: config.tracesSampleRate,
       replaysSessionSampleRate: config.replaysSessionSampleRate,
       replaysOnErrorSampleRate: config.replaysOnErrorSampleRate ?? 1,
       ignoreErrors: buildIgnoreErrors(extraIgnore),
       beforeSend: createClientBeforeSend(staleChunkFilter),
-      tracePropagationTargets: tracePropagationTargets as (string | RegExp)[],
     }),
   )
 

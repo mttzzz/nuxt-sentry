@@ -4,7 +4,6 @@ const SENTRY_CONFIG = {
   dsn: 'https://cb4e0da9f40eb6fa331bb26592b64bd1@o4510084335534080.ingest.de.sentry.io/4511188847820880',
   project: 'kp-modmb-com',
   tunnelEndpoint: '/api/sentry-tunnel',
-  tracesSampleRate: 0.1,
   replaysSessionSampleRate: 0,
   replaysOnErrorSampleRate: 0,
   excludeLocalhostInProd: true,
@@ -47,7 +46,6 @@ async function runPlugin(options: { disabledRoutes: string[]; pathname: string }
     captureEvent: spies.captureEvent,
     addBreadcrumb: spies.addBreadcrumb,
     captureException: spies.captureException,
-    browserTracingIntegration: vi.fn(() => ({ name: 'BrowserTracing' })),
     vueIntegration: vi.fn(() => ({ name: 'Vue' })),
     captureConsoleIntegration: vi.fn(() => ({ name: 'CaptureConsole' })),
     browserSessionIntegration: vi.fn(() => ({ name: 'BrowserSession' })),
@@ -58,12 +56,10 @@ async function runPlugin(options: { disabledRoutes: string[]; pathname: string }
   }))
   vi.doMock('#app', () => ({
     defineNuxtPlugin: (plugin: unknown) => plugin,
-    useRouter: () => ({}),
     useRuntimeConfig: () => ({ public: { sentry: SENTRY_CONFIG } }),
   }))
   vi.doMock('#nuxt-sentry/config', () => ({
     additionalIgnorePatterns: [],
-    tracePropagationTargets: [],
     disabledRoutes: options.disabledRoutes,
   }))
   vi.doMock('#nuxt-sentry/replay', () => ({ loadSessionReplay: spies.loadSessionReplay }))

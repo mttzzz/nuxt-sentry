@@ -48,10 +48,6 @@ Sentry.init(
     dsn: `http://key@127.0.0.1:${String(trap.port)}/1`,
     release: 'logger-test',
     enabled: true,
-    cachePrefix: 'logger:',
-    tracesSampleRate: 0,
-    queueTracesSampleRate: 0,
-    ignoredRoutes: [],
   }),
 )
 

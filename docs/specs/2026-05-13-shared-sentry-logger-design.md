@@ -5,6 +5,7 @@
 **Status:** Proposed
 **Pkg:** `@mttzzz/nuxt-sentry`
 **Target version:** 0.3.0
+**Поправка 2026-12-01 (2.0.0):** трассировка и Sentry Crons сняты, поэтому из описанного ниже нет `instrumentPostgresJs` (subpath `/utils`), `withCronMonitor` (`/cron`, §4.6) и `instrumentQueueProducer` (§4.7); `withSentryConsumer` остался без спанов и `continueTrace` (`captureException` упавшей задачи с тегом `queue.name` и контекстом `job`), `defineSentryTask` (§4.8) — без `startNewTrace`, `startSpan`, `withMonitor` и `meta.cron`. Документ — запись исходного дизайна 0.3.0; что сделано в 2.0.0 и как мигрировать — README, раздел «Версия 2.0: без трассировки и Sentry Crons», и §10 спеки `2026-06-18-issues-first-observability-design.md`.
 
 ---
 

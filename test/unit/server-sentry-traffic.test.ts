@@ -43,6 +43,7 @@ interface Traffic {
     optionKeys: string[]
     dataCollection: unknown
     integrations: string[]
+    spansEnabled: boolean
     bunServerRequestOptions: unknown
   }
 }
@@ -112,16 +113,17 @@ describe('серверный Sentry: итоговая конфигурация �
     })
   })
 
-  it('интеграции: новые умолчания 11 с побочными эффектами сняты, нужные на месте', () => {
+  it('интеграции: новые умолчания 11 с побочными эффектами сняты, нужные на месте, рисующих спаны нет', () => {
     expect(traffic.config.integrations).not.toContain('Fetch')
     expect(traffic.config.integrations).not.toContain('Dedupe')
     expect(traffic.config.integrations).not.toContain('NodeSystemError')
+    expect(traffic.config.integrations).not.toContain('Redis')
+    expect(traffic.config.integrations).not.toContain('PostgresJs')
     expect(traffic.config.integrations).toEqual(
       expect.arrayContaining([
         'BunServer',
         'BunHttpServer',
         'CaptureConsole',
-        'Redis',
         'OtelEventTrace',
         'Http',
         'RequestData',
@@ -130,6 +132,11 @@ describe('серверный Sentry: итоговая конфигурация �
         'OnUnhandledRejection',
       ]),
     )
+  })
+
+  it('трассировки нет: спаны выключены, ни транзакций, ни спанов в конвертах', () => {
+    expect(traffic.config.spansEnabled).toBe(false)
+    expect(items.filter((item) => item.header.type === 'transaction' || item.header.type === 'span')).toEqual([])
   })
 
   it('Bun.serve: тела не читаются, request-сессии выключены', () => {

@@ -25,14 +25,10 @@ export type { ModuleOptions } from './runtime/types'
 const DEFAULTS = {
   org: 'pushka-biz',
   tunnelEndpoint: '/api/sentry-tunnel',
-  tracesSampleRate: 0.1,
-  queueTracesSampleRate: 0.1,
   replay: true,
   replaysSessionSampleRate: 0.1,
   replaysOnErrorSampleRate: 0.1,
-  tracePropagationTargets: [/^\/api\//u] as (string | RegExp)[],
   additionalIgnorePatterns: [] as (string | RegExp)[],
-  ignoredRoutes: ['/api/sentry-tunnel', '/_nuxt', '/api/ws', '/api/health', '/__nuxt_error'],
   excludeLocalhostInProd: true,
   clientDisabledRoutes: [] as string[],
 }
@@ -42,7 +38,7 @@ export default defineNuxtModule<ModuleOptions>({
     name: '@mttzzz/nuxt-sentry',
     configKey: 'sentry',
     /*
-     * Nuxt ≥ 4.7 и Nitro 3: серверный код модуля — плагины Nitro 3 (`nitro3`) и обработчик на `nuxt/server`. Модуль 1.x не
+     * Nuxt ≥ 4.7 и Nitro 3: серверный код модуля — плагины Nitro 3 (`nitro3`) и обработчик на `nuxt/server`. Модуль с 1.0 не
      * содержит ветки под Nitro 2 (nitropack); проекты на Nitro 2 остаются на 0.x. `server: 'nitro3'` — декларация для слоя
      * совместимости Nuxt (nitroLegacy): код модуля написан под Nitro 3 и обёртки h3 v1 ему не нужны.
      */
@@ -59,24 +55,16 @@ export default defineNuxtModule<ModuleOptions>({
      */
     if (getNitroVersion(nuxt) !== 3) {
       throw new Error(
-        '[nuxt-sentry] модуль 1.x работает только на Nitro 3: добавьте `nitro` в dependencies проекта (Nuxt ≥ 4.7 выберет Nitro 3 по package.json). ' +
+        '[nuxt-sentry] модуль ≥ 1.0 работает только на Nitro 3: добавьте `nitro` в dependencies проекта (Nuxt ≥ 4.7 выберет Nitro 3 по package.json). ' +
           'Проекту на Nitro 2 (nitropack) нужен @mttzzz/nuxt-sentry 0.x.',
       )
     }
 
     /*
-     * Server auto-import: instrumentPostgresJs — portable обёртка для postgres-js sql-инстанса.
-     * Используется в `server/db/client.ts` консьюмера для оборачивания singleton-клиента
-     * перед drizzle. См. подробности в runtime/utils/instrument-postgres-js.ts.
-     *
-     * Регистрируем ДО `_prepare`-гейта, иначе при `nuxi prepare` на стороне консьюмера
-     * (т.е. при typegen) auto-import не попадает в .nuxt/types — и TS не видит символ.
+     * Server auto-import: логгер и обёртка Nitro-задачи. Регистрируем ДО `_prepare`-гейта, иначе при `nuxi prepare` на
+     * стороне консьюмера (т.е. при typegen) auto-import не попадает в .nuxt/types — и TS не видит символ.
      */
     addServerImports([
-      {
-        name: 'instrumentPostgresJs',
-        from: resolver.resolve('./runtime/utils/instrument-postgres-js'),
-      },
       {
         name: 'createLogger',
         from: resolver.resolve('./runtime/utils/logger'),
@@ -84,10 +72,6 @@ export default defineNuxtModule<ModuleOptions>({
       {
         name: 'createLoggerWithSink',
         from: resolver.resolve('./runtime/utils/logger'),
-      },
-      {
-        name: 'withCronMonitor',
-        from: resolver.resolve('./runtime/utils/sentry-cron'),
       },
       {
         name: 'defineSentryTask',
@@ -111,24 +95,16 @@ export default defineNuxtModule<ModuleOptions>({
     if (!opts.project) {
       throw new Error('[nuxt-sentry] `sentry.project` is required.')
     }
-    if (!opts.cachePrefix) {
-      throw new Error('[nuxt-sentry] `sentry.cachePrefix` is required.')
-    }
 
     const resolved: ResolvedModuleOptions = {
       dsn: opts.dsn,
       project: opts.project,
-      cachePrefix: opts.cachePrefix,
       org: opts.org ?? DEFAULTS.org,
       tunnelEndpoint: opts.tunnelEndpoint ?? DEFAULTS.tunnelEndpoint,
-      tracesSampleRate: opts.tracesSampleRate ?? DEFAULTS.tracesSampleRate,
-      queueTracesSampleRate: opts.queueTracesSampleRate ?? DEFAULTS.queueTracesSampleRate,
       replay: opts.replay ?? DEFAULTS.replay,
       replaysSessionSampleRate: opts.replaysSessionSampleRate ?? DEFAULTS.replaysSessionSampleRate,
       replaysOnErrorSampleRate: opts.replaysOnErrorSampleRate ?? DEFAULTS.replaysOnErrorSampleRate,
-      tracePropagationTargets: opts.tracePropagationTargets ?? DEFAULTS.tracePropagationTargets,
       additionalIgnorePatterns: opts.additionalIgnorePatterns ?? DEFAULTS.additionalIgnorePatterns,
-      ignoredRoutes: opts.ignoredRoutes ?? DEFAULTS.ignoredRoutes,
       excludeLocalhostInProd: opts.excludeLocalhostInProd ?? DEFAULTS.excludeLocalhostInProd,
       client: { disabledRoutes: opts.client?.disabledRoutes ?? DEFAULTS.clientDisabledRoutes },
     }
@@ -157,14 +133,10 @@ export default defineNuxtModule<ModuleOptions>({
     const publicConfig: PublicRuntimeSentryConfig = {
       dsn: resolved.dsn,
       project: resolved.project,
-      cachePrefix: resolved.cachePrefix,
       org: resolved.org,
       tunnelEndpoint: resolved.tunnelEndpoint,
-      tracesSampleRate: resolved.tracesSampleRate,
-      queueTracesSampleRate: resolved.queueTracesSampleRate,
       replaysSessionSampleRate: resolved.replaysSessionSampleRate,
       replaysOnErrorSampleRate: resolved.replaysOnErrorSampleRate,
-      ignoredRoutes: resolved.ignoredRoutes,
       excludeLocalhostInProd: resolved.excludeLocalhostInProd,
       release,
     }
@@ -174,10 +146,9 @@ export default defineNuxtModule<ModuleOptions>({
     ) as PublicRuntimeSentryConfig
 
     /*
-     * Build-time значения (DSN, cachePrefix, tunnelIngestUrl, tracePropagationTargets с RegExp'ами,
-     * additionalIgnorePatterns, disabledRoutes) пишем в виртуальный модуль через `addTemplate`. Vite `define` /
-     * Nitro `replace` не поддерживают array-literals (и тем более RegExp), а runtimeConfig
-     * не сериализует RegExp. Темплейт компилится в `.nuxt/nuxt-sentry-build-config.mjs`,
+     * Build-time значения (DSN, tunnelIngestUrl, additionalIgnorePatterns с RegExp'ами, disabledRoutes) пишем в
+     * виртуальный модуль через `addTemplate`. Vite `define` / Nitro `replace` не поддерживают array-literals (и тем более
+     * RegExp), а runtimeConfig не сериализует RegExp. Темплейт компилится в `.nuxt/nuxt-sentry-build-config.mjs`,
      * импортируется как `#build/nuxt-sentry-build-config` из server и client рантаймов.
      */
     const buildConfigTpl = addTemplate({
@@ -187,14 +158,9 @@ export default defineNuxtModule<ModuleOptions>({
         [
           `export const dsn = ${serializeBuildLiteral(resolved.dsn)}`,
           `export const project = ${serializeBuildLiteral(resolved.project)}`,
-          `export const cachePrefix = ${serializeBuildLiteral(resolved.cachePrefix)}`,
           `export const tunnelIngestUrl = ${serializeBuildLiteral(tunnelIngestUrl)}`,
-          `export const tracesSampleRate = ${serializeBuildLiteral(resolved.tracesSampleRate)}`,
-          `export const ignoredRoutes = ${serializeBuildLiteral(resolved.ignoredRoutes)}`,
-          `export const tracePropagationTargets = ${serializeBuildLiteral(resolved.tracePropagationTargets)}`,
           `export const additionalIgnorePatterns = ${serializeBuildLiteral(resolved.additionalIgnorePatterns)}`,
           `export const disabledRoutes = ${serializeBuildLiteral(resolved.client.disabledRoutes)}`,
-          `export const queueTracesSampleRate = ${serializeBuildLiteral(resolved.queueTracesSampleRate)}`,
           `export const release = ${serializeBuildLiteral(release)}`,
           `export const instrumentInjected = ${serializeBuildLiteral(instrumentServer)}`,
           '',

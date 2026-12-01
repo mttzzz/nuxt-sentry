@@ -11,7 +11,7 @@ import { createServer, request as httpRequest } from 'node:http'
  * инструментируется.
  */
 import * as Sentry from '@sentry/bun'
-import type { Integration } from '@sentry/core'
+import { type Integration, hasSpansEnabled } from '@sentry/core'
 
 import { captureNitroError } from '../../../src/runtime/utils/capture-nitro-error'
 import { buildServerSentryOptions } from '../../../src/runtime/utils/server-init-options'
@@ -32,6 +32,7 @@ interface Summary {
     optionKeys: string[]
     dataCollection: unknown
     integrations: string[]
+    spansEnabled: boolean
     bunServerRequestOptions: unknown
   }
 }
@@ -68,10 +69,6 @@ Sentry.init({
     dsn: `http://key@127.0.0.1:${String(trap.port)}/1`,
     release: 'traffic-test',
     enabled: true,
-    cachePrefix: 'traffic:',
-    tracesSampleRate: 0,
-    queueTracesSampleRate: 0,
-    ignoredRoutes: [],
   }),
 })
 
@@ -254,6 +251,7 @@ const summary: Summary = {
     optionKeys: Object.keys(clientOptions),
     dataCollection: client.getDataCollectionOptions(),
     integrations: (clientOptions.integrations ?? []).map((integration) => integration.name),
+    spansEnabled: hasSpansEnabled(clientOptions),
     bunServerRequestOptions: bunServer?.requestOptions ?? null,
   },
 }

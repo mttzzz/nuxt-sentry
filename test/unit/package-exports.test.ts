@@ -47,13 +47,24 @@ describe('subpath-экспорты пакета: закоммиченный dist
       meta: { name: 'public-contract' },
       run: () => Promise.resolve({ synced: 1 }),
       logger: { error: vi.fn() },
-      sentry: {
-        startNewTrace: (fn: () => Promise<unknown>) => fn(),
-        startSpan: (_options: unknown, fn: () => Promise<unknown>) => fn(),
-        withMonitor: (_slug: string, fn: () => Promise<unknown>) => fn(),
-      },
     })
     expect(outcome).toEqual({ result: 'success', synced: 1 })
+  })
+
+  it('трассировки и Crons в публичном API нет: ни ./utils (instrumentPostgresJs), ни ./cron', () => {
+    expect(Object.keys(pkg.exports)).toEqual(['.', './logger', './logger/client', './queue', './task'])
+  })
+
+  it('./queue: из значений только withSentryConsumer, продюсерской обёртки нет', async () => {
+    const entry = pkg.exports['./queue']
+    if (!entry) {
+      throw new Error('В exports пакета нет ./queue')
+    }
+    const published = (await import(/* @vite-ignore */ fileURLToPath(new URL(entry.import, ROOT)))) as Record<
+      string,
+      unknown
+    >
+    expect(Object.keys(published)).toEqual(['withSentryConsumer'])
   })
 })
 

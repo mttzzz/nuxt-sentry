@@ -5,6 +5,7 @@
 **Драйвер:** kp.modmb.com (эталон-валидация); раскатка на ai/easy2/vincera — отдельные фазы
 **Статус:** дизайн утверждён по двум ключевым решениям, ждёт review спеки → writing-plans
 **Поправка 2026-11-29 (0.17.0):** issue по `warn`/`error` логгера заводит сам логгер, а не `captureConsoleIntegration` по его console-строке. §2, §3.3, §6 и §7 приведены к этому решению, причины и правила — в §9. Остальное (catch-all для чужого console, Logs выключены, noise-фильтры) без изменений.
+**Поправка 2026-12-01 (2.0.0):** трассировка и Sentry Crons сняты целиком (клиент и сервер): ни спанов, ни транзакций, ни чек-инов. §3.1, §6 и §8 приведены к этому решению, причины и состав изменений — в §10. Остальное (ошибки, console-issue, логгер, replay, tunnel, отчёты о сбоях загрузки) без изменений.
 
 ---
 
@@ -33,7 +34,7 @@
 - **Убрать** `Sentry.consoleLoggingIntegration({ levels: [...] })` и опцию `beforeSendLog`.
 - **Добавить** `Sentry.captureConsoleIntegration({ levels: ['warn', 'error'] })`.
 - `enableLogs: true` → **`false`**.
-- **Сохранить** (это и есть «полный контекст»): `browserTracingIntegration`, `vueIntegration({ attachErrorHandler: false })`, `replayIntegration(...)`, `attachStacktrace: true`, `normalizeDepth`, `maxValueLength`, `sendDefaultPii`, ручные `app:error`/`vue:error` → `captureException`.
+- **Сохранить** (это и есть «полный контекст»): `vueIntegration({ attachErrorHandler: false })`, `replayIntegration(...)`, `attachStacktrace: true`, `normalizeDepth`, `maxValueLength`, `sendDefaultPii`, ручные `app:error`/`vue:error` → `captureException`. До 2.0.0 в списке была и `browserTracingIntegration`: трассировку убрали (§10).
 - **`beforeSend`** — скомпоновать: текущий `createSentryStaleChunkFilter()` + новый **noise-filter по стеку** (см. §3.4). Сейчас beforeSend = только stale-chunk; делаем композицию `composeBeforeSend(staleChunkFilter, noiseStackFilter)`.
 - `ignoreErrors: buildIgnoreErrors(extraIgnore)` — остаётся (message-based фильтр); теперь применяется к Issues (как и раньше через ignoreErrors, но теперь это основной канал).
 
@@ -103,7 +104,7 @@ Per «single-bump rule» из shared-logger-спеки, но эталон вал
 - `logger-default-sink.test.ts`, `client-logger.test.ts`, `client-logger-sdk.test.ts` — боевой sink и браузерный логгер: проводка в SDK, строка в console прежняя, captureConsole второго issue не заводит (настоящая инструментация SDK), чужой console по-прежнему становится событием.
 - `server-logger.test.ts` — настоящий Sentry 11 под Bun (фикстура `server-logger.ts`): что реально ушло в конверты — заголовок с причиной, отсутствие fingerprint, стек от вызывающего и вся цепочка вызовов, разные кадры у одного сообщения из двух мест и одинаковые у одного места с разными id, ни одного дубля.
 - Playground smoke: route с `createLogger('demo').warn(...)` + console.error → проверить через мок-transport, что прилетел Issue (не log), с тегом.
-- Существующие тесты (ignore-errors, tunnel, instrument-postgres) — сохранить.
+- Существующие тесты (ignore-errors, tunnel) — сохранить. Тест обёртки `instrumentPostgresJs` с 2.0.0 нет: обёртки тоже нет (§10).
 
 ## 7. Риски и митигации
 
@@ -123,7 +124,7 @@ Per «single-bump rule» из shared-logger-спеки, но эталон вал
 - Не трогаем `better-auth-logger.ts` в проектах (адаптер библиотеки).
 - Не вводим runtime LOG_LEVEL env (YAGNI, как в shared-logger-спеке).
 - Не мигрируем ai/easy2/vincera в этой спеке — только модуль + валидация kp. Их раскатка — Phase 3.
-- Не меняем server DB/queue/cron-обвязку.
+- Не меняем server DB/queue/cron-обвязку. С 2.0.0 этой обвязки нет: DB- и queue-спаны и Crons убраны (§10).
 
 ## 9. Поправка 2026-11-29 (0.17.0): issue заводит сам логгер
 
@@ -134,3 +135,20 @@ Per «single-bump rule» из shared-logger-спеки, но эталон вал
 **Группировка (решение 29.11.2026, вариант C).** Сначала рассматривался текстовый fingerprint `[tag] сообщение` (UUID → `<uuid>`, цифры → `#`). Его отвергли: в приложениях (ai, easy2, claims) многие вызовы `warn`/`error` вставляют в сообщение не только числа, но и email, cuid и текст ошибки (`${String(err)}`), и каждое такое значение стало бы отдельной issue, а новая issue — алерт в Telegram. Поэтому fingerprint не задаётся, как не задавался и до 0.17.0: группировка по стеку места вызова, причина — только в заголовке. Условие — стек доходит до вызывающего: `attachStacktrace: true`, синтетическое исключение без кадров логгера, `Error.stackTraceLimit` = 50 (тесты §6).
 
 **Что меняется для потребителей.** Заголовки новых событий — `[tag] message: причина`; у `Error` — тип и сообщение ошибки (`TypeError: boom`), а `[tag] message` лежит в `extra.logger`. Группировка прежняя — по стеку, но у warn/error без `Error` меняется форма события (message со стеком в `threads` вместо исключения `console.<level>`), поэтому первый деплой 0.17.0 разово заводит новые issue по повторяющимся предупреждениям; старые можно закрыть. `LoggerSink.withSourceScope` заменён на `LoggerSink.capture`.
+
+## 10. Поправка 2026-12-01 (2.0.0): трассировка и Sentry Crons сняты
+
+**Что нашли (замер 01.12.2026).** Организация на бесплатном тарифе Sentry, issue разбираются по событиям, в интерфейс Sentry никто не ходит. За 60 дней работы агента к трейсам обращались три раза — все три ответа «Total Spans: 0». За ноябрь Sentry принял 3,38 млн спанов, и ещё 7,2 млн клиент отбросил сам. У ai.pushka.biz и pushka-vpn-admin уже стоял `tracesSampleRate: 0`, но `browserTracingIntegration` всё равно была в бандле: в клиентском entry kp.modmb.com ≈ 80 КБ raw кода трассировки (`browserTracingIntegration`, web-vitals, performance `@sentry/browser-utils`, трассировка ядра). Crons: 30 мониторов в организации, 29 выключены тарифом, единственный активный заглушён, 127 тыс. чек-инов в месяц отвергались.
+
+**Решение (владелец, 01.12.2026).** Issues-first остаётся единственной моделью наблюдаемости: ошибки, console-issue, логгер, replay, tunnel и отчёты о сбоях загрузки работают как были. Убрано:
+
+- на клиенте и сервере любая трассировка: `tracesSampleRate`, `tracesSampler`, `browserTracingIntegration`, `ignoreSpans` и опция модуля `tracePropagationTargets`. В серверном `Sentry.init` пустой `tracePropagationTargets` остаётся как запрет: без спанов Sentry всё равно метит исходящие запросы заголовками `sentry-trace` и `baggage`;
+- серверные DB- и queue-спаны: `instrumentPostgresJs`; спаны, `continueTrace` и поля `_sentry*` в данных задач у `sentry-queue.ts`; `instrumentQueueProducer` (без спанов и trace-заголовков он ничего не делает). `withSentryConsumer` остался: упавшая задача по-прежнему уходит в Sentry через `captureException`, а событие несёт тег `queue.name` и контекст `job` (`id`, `name`, `attemptsMade`; без данных задачи) — без спанов только они показывают, какая очередь упала;
+- Sentry Crons: `withCronMonitor`, `meta.cron` и `withMonitor` в `defineSentryTask` (остались логгер `task:<name>` и перехват ошибки задачи);
+- опции, которые существовали только ради спанов: `queueTracesSampleRate`, `ignoredRoutes` (серверный сэмплер) и `cachePrefix` (`Sentry.redisIntegration`).
+
+**Последствия для событий.** `contexts.trace` события внутри OTel-спана ядра (`OtelEventTrace`) — как раньше. Вне спана это trace запроса без спанов: `span_id` случайный, `trace_id` — браузера при входящем `sentry-trace`, иначе новый (браузер заголовок больше не шлёт).
+
+**Состав сборки.** Клиентский бандл без `browserTracingIntegration`, web-vitals и performance-кода `@sentry/browser-utils` (при `replay: true` последний остаётся в ленивом чанке replay: его использует сам `@sentry/replay`). Сервер без performance-интеграций Bun-SDK: на серверной фикстуре замера 24 интеграции вместо 56. Гарды: `test/e2e/client-no-tracing-bundle.test.ts`, `test/unit/server-postgres-js.test.ts`, `test/unit/server-sentry-traffic.test.ts`, `test/unit/server-init-options.test.ts`.
+
+Миграция потребителя — раздел «Версия 2.0: без трассировки и Sentry Crons» в README.

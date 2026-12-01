@@ -23,6 +23,5 @@ export default defineNuxtConfig({
   sentry: {
     dsn: process.env.PLAYGROUND_SENTRY_DSN ?? 'https://example@o0.ingest.sentry.io/1234567',
     project: 'playground',
-    cachePrefix: 'playground-cache:',
   },
 })

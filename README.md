@@ -1,17 +1,16 @@
 # @mttzzz/nuxt-sentry
 
-Nuxt 4.7+ module для Nitro 3: shared Sentry boilerplate (server init, client init, Prisma span normalization, nitro error capture, tunnel) для проектов pushka.biz/modmb.com. Версия 1.x — только Nitro 3 (`nitro`); проекты на Nitro 2 (`nitropack`) остаются на 0.x.
+Nuxt 4.7+ module для Nitro 3: shared Sentry boilerplate для проектов pushka.biz/modmb.com — только ошибки, без трассировки (server init, client init, nitro error capture, tunnel, логгер). Версия 2.x — без спанов, транзакций и Sentry Crons; с 1.0 модуль работает только на Nitro 3 (`nitro`), проекты на Nitro 2 (`nitropack`) остаются на 0.x.
 
 ## Что даёт
 
-- **Server `Sentry.init`** вторым входом сборки Nitro 3 (`instrument.server.mjs`, первый импорт главного `index.mjs`; сборщики `rolldown`, `rollup`, `bun`) — Sentry/OTEL стартуют до application code, Prisma + Redis instrumentation. Раздел «Версия 1.0: только Nitro 3».
-- **Server `tracesSampler`** — решает, какие корневые спаны становятся транзакциями: корневые db/cache-спаны (Redis-команды вне запроса) и `ignoredRoutes` отрезаются, очереди идут по `queueTracesSampleRate`, остальное — по `tracesSampleRate`. Подробности — раздел «Серверный tracesSampler».
-- **Prisma span normalization** — санитизирует `db.query.text`, дедупит `IN (?,?,?)` → `IN (?)`, `CONCAT(...)` → `CONCAT(?)`.
+- **Server `Sentry.init`** вторым входом сборки Nitro 3 (`instrument.server.mjs`, первый импорт главного `index.mjs`; сборщики `rolldown`, `rollup`, `bun`) — Sentry стартует до application code. Раздел «Версия 1.0: только Nitro 3».
+- **Без трассировки и Sentry Crons** (с 2.0.0) — ни спанов, ни транзакций, ни чек-инов на клиенте и сервере: `tracesSampleRate` и `tracesSampler` в `Sentry.init` не передаются, поэтому Bun-SDK сам не ставит свои performance-интеграции (PostgresJs, Redis и др.), а в клиентском бандле нет `browserTracingIntegration`, web-vitals и performance-кода `@sentry/browser-utils`. Раздел «Версия 2.0: без трассировки и Sentry Crons».
 - **Nitro `error` hook → Sentry** — форвардит unhandled-ошибки из request-pipeline (`@sentry/bun` сам по себе ловит только process-level).
 - **User context** — `Sentry.setUser` из `event.context.user` (better-auth / nuxt-authorization).
 - **Логгер `createLogger`** (сервер и браузер, ≥ 0.17.0) — `warn`/`error` заводят issue сами: заголовок `[tag] сообщение: причина`, группировка — по стеку места вызова (причина и значения из сообщения в неё не входят), `Error` в аргументах — настоящий `captureException`. Строка в консоль прежняя, но идёт мимо `captureConsoleIntegration`: ровно одно событие на вызов. Раздел «Логгер: что уходит в Sentry».
-- **Корреляция с OpenTelemetry** — интеграция `OtelEventTrace`: событие, пойманное внутри активного OTel-спана ядра (chassis), несёт его `trace_id` и `span_id` (на Sentry 11 без неё — trace браузера или http.server-спана) — раздел «Корреляция trace_id событий ядра со спанами chassis».
-- **Client `Sentry.init`** — browser tracing, Vue, console-logging, ignore-errors (view-transition / stale-chunk / manifest-poll noise), `beforeSend` интеграция со `@mttzzz/nuxt-stale-deploy-guard/sentry`. `beforeSend` дропает события, у которых весь стек не наш: анонимные кадры, `*-extension://`, движковые `[native code]`, кадры на URL самого документа и кадры с источником `undefined` — так WebKit (Chrome iOS) атрибутирует ошибки инжектированных браузером скриптов перевода/автозаполнения; код приложения живёт только в бандлах. Исключение без кадров дропается только по точной сигнатуре такого инжекта (`Error: La`). Session Replay подключается после init динамическим импортом `@sentry/replay` — отдельный чанк с origin приложения, entry легче на ~35 КБ gz; на localhost/dev (Sentry выключен) чанк не грузится. `replay: false` убирает `@sentry/replay` из сборки целиком (тарифы с малой квотой replay).
+- **Корреляция с OpenTelemetry** — интеграция `OtelEventTrace`: событие, пойманное внутри активного OTel-спана ядра (chassis), несёт его `trace_id` и `span_id` (на Sentry 11 без неё — trace браузера или trace запроса, который ведёт Sentry) — раздел «Корреляция trace_id событий ядра со спанами chassis».
+- **Client `Sentry.init`** — Vue, console-logging, ignore-errors (view-transition / stale-chunk / manifest-poll noise), `beforeSend` интеграция со `@mttzzz/nuxt-stale-deploy-guard/sentry`. `beforeSend` дропает события, у которых весь стек не наш: анонимные кадры, `*-extension://`, движковые `[native code]`, кадры на URL самого документа и кадры с источником `undefined` — так WebKit (Chrome iOS) атрибутирует ошибки инжектированных браузером скриптов перевода/автозаполнения; код приложения живёт только в бандлах. Исключение без кадров дропается только по точной сигнатуре такого инжекта (`Error: La`). Session Replay подключается после init динамическим импортом `@sentry/replay` — отдельный чанк с origin приложения, entry легче на ~35 КБ gz; на localhost/dev (Sentry выключен) чанк не грузится. `replay: false` убирает `@sentry/replay` из сборки целиком (тарифы с малой квотой replay).
 - **Tunnel** `/api/sentry-tunnel` (с test-mode gate против полива прод-Sentry событиями из test-image'ов).
 - **Отчёт о проглоченных сбоях чанков** — событие `app:chunk-reload-blocked` от `@mttzzz/nuxt-stale-deploy-guard` («сбой чанка проглочен, перезагрузки не будет») становится Sentry-событием: по одной issue на причину, мимо `ignoreErrors` и `staleChunkFilter`. Исключение — `not-stale` (чанк не грузится при актуальном билде, вкладка жива): с 0.18.0 это breadcrumb, а не issue. Раздел «Сбои загрузки чанков».
 - **Ранний inline-beacon** — для исходов, при которых клиентского SDK нет или он ещё не поднят: браузер без import maps (iOS < 16.4, приложение не стартует), `retry-failed` — страница не загрузилась и после автоматической перезагрузки (guard ≥ 0.6.0) и `app:load-timeout` — watchdog'а «приложение не загрузилось за N с» (guard ≥ 0.7.0; стадия и диагностика причины — guard ≥ 0.8.0). ES5-скрипт в `<head>` сам шлёт событие через tunnel. Только в production-сборке.
@@ -28,15 +27,49 @@ bun add github:mttzzz/nuxt-sentry#main
 
 ## Версия 1.0: только Nitro 3
 
-1.x написан под Nitro 3 (`nitro`, h3 v2) и Nuxt ≥ 4.7; веток под Nitro 2 (`nitropack`, h3 v1) в нём нет. Проекты на Nitro 2 остаются на 0.x (`github:mttzzz/nuxt-sentry#v0.18.1`).
+Начиная с 1.0 (в том числе в 2.x) модуль написан под Nitro 3 (`nitro`, h3 v2) и Nuxt ≥ 4.7; веток под Nitro 2 (`nitropack`, h3 v1) в нём нет. Проекты на Nitro 2 остаются на 0.x (`github:mttzzz/nuxt-sentry#v0.18.1`).
 
-- **Требования.** Nuxt ≥ 4.7 и `nitro` в `dependencies` проекта: по `package.json` Nuxt выбирает Nitro 3 (peer `nitro >=3.0.0-0`). На Nitro 2 модуль бросает на setup («модуль 1.x работает только на Nitro 3»): `meta.compatibility` при несовпадении лишь отключает модуль с предупреждением, и сервер остался бы без Sentry молча.
+- **Требования.** Nuxt ≥ 4.7 и `nitro` в `dependencies` проекта: по `package.json` Nuxt выбирает Nitro 3 (peer `nitro >=3.0.0-0`). На Nitro 2 модуль бросает на setup («модуль ≥ 1.0 работает только на Nitro 3»): `meta.compatibility` при несовпадении лишь отключает модуль с предупреждением, и сервер остался бы без Sentry молча.
 - **Как серверный `Sentry.init` попадает в сборку.** Модуль добавляет в сборку Nitro второй вход `instrument.server.mjs` (хук `build:config`) и дописывает `import './instrument.server.mjs'` первой строкой главного `index.mjs` (плагин в `buildPlugins`, он общий для всех сборщиков). Init исполняется раньше кода приложения у `rolldown` (по умолчанию), `rollup` и `bun`. Однофайловая сборка (`inlineDynamicImports`) и сборщики без второго входа (`rspack`, `vite` — в смоуке не проверялись) получают init модулем в `polyfills` Nitro: его каждый entry импортирует первым. Если init не выполнился, плагин `capture-errors` бросает на старте с понятным текстом, а не теряет серверные события молча.
 - **Серверный код.** Обработчик tunnel — на `nuxt/server`; плагины — Nitro 3 (`nitro3`); событие запроса — веб-стандартный `Request` (`event.req`), а не `event.node.req`. `defineSentryTask` берёт `defineTask` из `nitro/task`.
 - **Фильтр и enricher ошибок** (`errorReportFilter`, `errorReportEnricher`) получают ошибку Nitro 3 как есть: `HTTPError` h3 v2 с полями `status` / `statusText` (вместо `statusCode` / `statusMessage` h3 v1). Необработанную ошибку h3 оборачивает в `HTTPError` с `unhandled: true`, в Sentry уходит исходная ошибка из `cause`. Второй аргумент enricher — событие запроса Nitro 3 (`event.req`, `event.url`, `event.context`), без `event.node`. `extra.url` — путь без query.
 - **Серверные карты** чистятся в каталоге вывода сервера (`nitro.options.output.serverDir`) после сборки Nitro, а не в `.output`.
 - **Консольное эхо ошибки h3.** h3 v2 сам печатает необработанную ошибку обработчика в консоль (`console.error(HTTPError)`, `unhandled: true`), и `captureConsoleIntegration` заводил из этой строки второе событие рядом с событием хука `error` (две issue на одну 5xx; Dedupe их не склеивает: цепочки `[Error, HTTPError]` и `[Error]` разные). Серверный `beforeSend` отбрасывает консольное событие, если в `hint.originalException` лежит такая ошибка; остальные `console.error` дают события как раньше, строка в логе пода остаётся (`silent` у h3 не включаем).
 - **Проверка.** `test/e2e/nitro-v3-server.test.ts` собирает playground на Nuxt 4.7 + `nitro@3.0.261103-rc` сборщиками `rolldown` и `bun`, поднимает собранный сервер и принимает конверты локальным приёмником вместо Sentry: порядок init, ошибка обработчика, 4xx, `logger.error`, tunnel.
+
+## Версия 2.0: без трассировки и Sentry Crons
+
+2.0 оставляет модулю то, ради чего он нужен, — ошибки (хук `error` Nitro, console-issue, логгер, tunnel, отчёты о сбоях загрузки, replay, карты), и убирает всё, что рисует спаны и чек-ины: трассировку на клиенте и сервере и Sentry Crons. Причины (замер 01.12.2026): организация на бесплатном тарифе Sentry, issue разбираются по событиям, а к трейсам за 60 дней обращались трижды — все три раза «Total Spans: 0»; за ноябрь принято 3,38 млн спанов, и ещё 7,2 млн клиент выбросил сам; у ai.pushka.biz и pushka-vpn-admin уже стоял `tracesSampleRate: 0`, а `browserTracingIntegration` всё равно ехала в бандле (kp.modmb.com: ≈ 80 КБ raw в entry); из 30 мониторов Crons 29 выключены тарифом, единственный активный заглушён, 127 тыс. чек-инов в месяц отвергались.
+
+**Что убрано (ломающие изменения):**
+
+- **Опции модуля** `tracesSampleRate`, `queueTracesSampleRate`, `tracePropagationTargets`, а вместе с ними `ignoredRoutes` (она работала только на серверный `tracesSampler`) и `cachePrefix` (обязательная, работала только на `Sentry.redisIntegration`, которая рисует спаны). Из `ModuleOptions`, из `runtimeConfig.public.sentry` и из виртуального модуля `#nuxt-sentry/config` соответствующие поля и экспорты удалены.
+- **Клиент:** нет `browserTracingIntegration`, `tracesSampleRate`, `tracePropagationTargets` и `ignoreSpans` (экспорт `CLIENT_IGNORE_SPANS` тоже). В бандле нет `browserTracingIntegration`, web-vitals и performance-кода `@sentry/browser-utils` (проверяет `test/e2e/client-no-tracing-bundle.test.ts`). Исключение — `replay: true`: performance-код browser-utils использует сам `@sentry/replay`, и он лежит в ленивом чанке replay; entry от него свободен. Браузер больше не метит свои запросы заголовками `sentry-trace` и `baggage`.
+- **Сервер:** нет `tracesSampler` (`traces-sampler.ts`) и `Sentry.redisIntegration`. Без `tracesSampleRate` и `tracesSampler` Bun-SDK сам не добавляет свои performance-интеграции: на серверной фикстуре замера 24 интеграции вместо 56 (раздел «PostgresJs и другие интеграции, рисующие спаны»).
+- **`instrumentPostgresJs`:** auto-import и subpath `@mttzzz/nuxt-sentry/utils` удалены, клиент `postgres(...)` используется как есть.
+- **Sentry Crons:** `withCronMonitor` (auto-import и subpath `@mttzzz/nuxt-sentry/cron`) и поле `cron` у `meta` в `defineSentryTask` удалены.
+- **`defineSentryTask`:** без `startNewTrace`, `startSpan(op: 'task')` и `withMonitor`. Остались логгер `task:<name>` и перехват ошибки (`logger.error` → issue, возвращается `{ result: 'error', message }`). `runSentryTaskBody` больше не принимает аргумент `sentry`.
+- **Bull (`@mttzzz/nuxt-sentry/queue`):** `instrumentQueueProducer` удалён — без спанов `queue.publish` и trace-заголовков в данных задачи он ничего не делает. `withSentryConsumer(queueName, job, fn)` остался без спанов и `continueTrace`: упавшая задача по-прежнему уходит в Sentry (`captureException`) и пробрасывается дальше, а событие несёт тег `queue.name` и контекст `job` (`id`, `name`, `attemptsMade`).
+
+**Что не изменилось:**
+
+- Всё про ошибки: хук `error` Nitro, `errorReportFilter` и `errorReportEnricher`, `captureConsoleIntegration`, `beforeSend`, ignore-паттерны, логгер, tunnel, отчёты `app:chunk-reload-blocked` и `app:load-timeout`, ранний beacon, `client.disabledRoutes`, replay, `enhanceFetchErrorMessages`, release, загрузка карт и `SENTRY_DEFERRED_UPLOAD_FILE`.
+- `OtelEventTrace` — корреляция событий со спанами OpenTelemetry ядра (chassis) работает и при выключенных спанах Sentry.
+- `tracePropagationTargets: []` в серверном `Sentry.init`: это не трассировка, а запрет. Без спанов Sentry всё равно продолжает trace и по умолчанию метит исходящие запросы заголовками `sentry-trace` и `baggage`; пустой список не даёт адресам пользователей, шлюзу моделей, платёжкам и S3 их получать (проверяет `test/unit/server-sentry-traffic.test.ts`).
+- Peer-зависимости и их версии: версии `@sentry/*` менять не нужно.
+
+**Что меняется в событиях.** `contexts.trace.trace_id` события внутри OTel-спана ядра — как раньше (id спана OTel). Вне спана это trace запроса, который Sentry ведёт без спанов: браузер `sentry-trace` больше не шлёт, поэтому у серверного события новый `trace_id` на запрос, а не trace браузера; `span_id` такого события случайный, http.server-спана нет. Упавшую задачу Bull раньше показывал спан `queue.process` в trace события, теперь — тег `queue.name` и контекст `job` на самом событии. Транзакции, спаны и чек-ины Crons в проект не уходят вовсе.
+
+**Миграция с 1.x** (потребитель, `github:mttzzz/nuxt-sentry#v2.0.0`):
+
+1. `nuxt.config.ts`: убрать из `sentry: { … }` опции `tracesSampleRate`, `queueTracesSampleRate`, `tracePropagationTargets`, `ignoredRoutes` и `cachePrefix`; остальные опции остаются как были.
+2. `instrumentPostgresJs`: писать `postgres(url, opts)` вместо `instrumentPostgresJs(postgres(url, opts))` и убрать импорт из `@mttzzz/nuxt-sentry/utils` (подпути больше нет).
+3. `defineSentryTask`: убрать `cron` из `meta` (в типе поля больше нет); в тестах, которые зовут `runSentryTaskBody`, убрать аргумент `sentry`. Мониторы Crons по задачам больше не создаются: что задача не запустилась, ловит планировщик проекта.
+4. `withCronMonitor(slug, schedule, fn)` (auto-import или `@mttzzz/nuxt-sentry/cron`) заменить вызовом `fn()`.
+5. Bull: `instrumentQueueProducer(queue)` заменить на `queue`; вызовы `withSentryConsumer(queueName, job, fn)` оставить как есть. Поля `_sentryTrace`, `_sentryBaggage` и `_sentryPublishedAt` в задачах, поставленных версией 1.x, безвредны: обработчик их не читает.
+6. Прикладной код, который зовёт SDK напрямую: `Sentry.withMonitor(...)` убрать, оставив тело (чек-ины Crons не зависят от спанов, и тариф их отвергает); `Sentry.startSpan`, `startInactiveSpan`, `startNewTrace` и `continueTrace` убрать (при выключенных спанах они только вызывают колбэк).
+7. Проверка: `rg -n "tracesSampleRate|queueTracesSampleRate|tracePropagationTargets|ignoredRoutes|cachePrefix|instrumentPostgresJs|instrumentQueueProducer|withCronMonitor|withMonitor|startSpan|startNewTrace|continueTrace|nuxt-sentry/(utils|cron)" nuxt.config.ts server app` ничего не находит, `nuxt prepare` и typecheck зелёные.
+8. В окружении сервера не должно быть `SENTRY_TRACES_SAMPLE_RATE`: `@sentry/node` читает её, пока опция `tracesSampleRate` не задана, и спаны (вместе с performance-интеграциями) включились бы снова.
 
 ## Конфиг
 
@@ -47,16 +80,12 @@ export default defineNuxtConfig({
   sentry: {
     dsn: 'https://<key>@<host>/<projectId>', // required
     project: 'easy2-pushka-biz', // required: Sentry project slug
-    cachePrefix: 'easy2-pushka-biz-cache:', // required: redis integration prefix
     // org: 'pushka-biz',                     // default
     // tunnelEndpoint: '/api/sentry-tunnel',  // default
-    // tracesSampleRate: 0.5,
     // replay: true,                          // false → @sentry/replay не попадает в сборку вовсе
     // replaysSessionSampleRate: 0.1,
     // replaysOnErrorSampleRate: 1,
-    // tracePropagationTargets: [/^\/api\//],
     // additionalIgnorePatterns: [],
-    // ignoredRoutes: ['/api/sentry-tunnel', '/_nuxt', '/api/ws', '/api/health', '/__nuxt_error'], // префиксы пути — без транзакций
     // excludeLocalhostInProd: true,
     // client: { disabledRoutes: ['/clients/**'] }, // документ на таком пути не шлёт клиентских событий — раздел «Страницы без клиентского Sentry»
   },
@@ -73,7 +102,7 @@ export default defineNuxtConfig({
 
 ## Sentry 11 (модуль ≥ 0.15.0)
 
-Минимальные версии peer: `@sentry/bun`, `@sentry/vue`, `@sentry/replay`, `@sentry/core` — **^11.10.0**, `@sentry/vite-plugin` — **^11.15.0** (с 1.1.0, в линии 0.x — с 0.19.0: режим отдельной загрузки опирается на опцию плагина `sourcemaps.upload: false`, она есть с 11.15.0; до этого хватало ^11.12.0 — с 0.16.0 `sourcemaps.deleteSourcemapsAfterUpload` с Vite-интеграцией есть с 11.12.0; Node ≥ 20.19, Bun ≥ 1.3.14), `@opentelemetry/api` — **^1.9.0** (с 0.15.2). Модуль проверяется на **11.14.0** (dev-зависимости), `@sentry/vite-plugin` — на **11.15.0**. Версии 10.x и `@sentry/vite-plugin` 5.x больше не поддерживаются: проекты на `#main` заденет только бамп их лока. `instrumentPostgresJs` берёт `instrumentPostgresJsSql` из `@sentry/bun` (в 11.10.0 он появился там; из `@sentry/core` его убрали).
+Минимальные версии peer: `@sentry/bun`, `@sentry/vue`, `@sentry/replay`, `@sentry/core` — **^11.10.0**, `@sentry/vite-plugin` — **^11.15.0** (с 1.1.0, в линии 0.x — с 0.19.0: режим отдельной загрузки опирается на опцию плагина `sourcemaps.upload: false`, она есть с 11.15.0; до этого хватало ^11.12.0 — с 0.16.0 `sourcemaps.deleteSourcemapsAfterUpload` с Vite-интеграцией есть с 11.12.0; Node ≥ 20.19, Bun ≥ 1.3.14), `@opentelemetry/api` — **^1.9.0** (с 0.15.2). Модуль проверяется на **11.14.0** (dev-зависимости), `@sentry/vite-plugin` — на **11.15.0**. Версии 10.x и `@sentry/vite-plugin` 5.x больше не поддерживаются: проекты на `#main` заденет только бамп их лока.
 
 Мониторинг на 11 остаётся таким, каким был на 10.x: что Sentry 11 включает сам — выключено или возвращено (`runtime/utils/server-init-options.ts`, `client-init-options.ts`, `data-collection.ts`; итоговую конфигурацию и трафик проверяют тесты `server-sentry-traffic`, `client-init-options`).
 
@@ -84,20 +113,19 @@ export default defineNuxtConfig({
 | тела HTTP-запросов                                  | Bun-SDK не читал                                                                                       | `bunServerIntegration` читает тела POST (`medium`, ≤10 КБ): пароли, платежи                                                                                                                      | `dataCollection.httpBodies: []` + `maxRequestBodySize: 'none'` у `bunServerIntegration`/`bunHttpServerIntegration`                                             |
 | cookie сессии и `authorization`                     | в событие уходили СЫРЫМИ (и в `extra.headers` nitro-события)                                           | значения по чувствительным именам → `[Filtered]` (cookie `better-auth.session_token`, `__Secure-…`, заголовок `cookie` целиком, `authorization`, `token=`/`key=` в query)                        | `[Filtered]` в `request.*` (умолчание 11) и в `extra.headers` (`redact-headers.ts`)                                                                            |
 | request-сессии (Release Health, агрегат раз в 60 с) | нет, только процессная сессия                                                                          | `sessions: true` у `bunServerIntegration`/`bunHttpServerIntegration`                                                                                                                             | `sessions: false`; процессная сессия как была                                                                                                                  |
-| `sentry-trace`/`baggage` в исходящих                | в `fetch` на Bun — нет; в `node:http(s)` — были                                                        | `fetchIntegration` добавляет во все исходящие `fetch`                                                                                                                                            | `tracePropagationTargets: []` (ни `fetch`, ни `node:http(s)`) и без `fetchIntegration` (его breadcrumbs/спанов на Bun на 10.x не было)                         |
+| `sentry-trace`/`baggage` в исходящих                | в `fetch` на Bun — нет; в `node:http(s)` — были                                                        | `fetchIntegration` добавляет во все исходящие `fetch`                                                                                                                                            | `tracePropagationTargets: []` (ни `fetch`, ни `node:http(s)`) и без `fetchIntegration`; спанов нет, но без них Sentry метит исходящие по умолчанию             |
 | `dedupeIntegration` на сервере                      | нет (в браузере была)                                                                                  | есть: режет подряд идущие одинаковые события глобально                                                                                                                                           | убрана с сервера                                                                                                                                               |
 | `attachStacktrace`                                  | `true` (задано модулем)                                                                                | `true`                                                                                                                                                                                           | `true`                                                                                                                                                         |
 | `frameContextLines`                                 | 7                                                                                                      | 5                                                                                                                                                                                                | 7                                                                                                                                                              |
 | `queues`, `mcp` (категории `dataCollection`)        | не было, не собирались                                                                                 | `true`                                                                                                                                                                                           | `false`                                                                                                                                                        |
 | runtime-инжект диагностических каналов              | нет                                                                                                    | `enableRuntimeChannelInjection: true` (на Bun 1.4.4 неактивен: нет `Module.registerHooks`)                                                                                                       | `false`                                                                                                                                                        |
 | сессии браузера                                     | `lifecycle: 'route'` (сессия на навигацию SPA)                                                         | `'page'`; статус `unhandled` вместо `crashed`                                                                                                                                                    | `browserSessionIntegration({ lifecycle: 'route' })`; `unhandled` не настраивается — цифры crash-free сдвинутся                                                 |
-| `ignoreSpans` клиента                               | по `op` и имени-пути ресурса                                                                           | имя resource-спана — домен, `browser.DNS` → `browser.dns`                                                                                                                                        | правила переписаны под `url.full` и регистронезависимый `op`                                                                                                   |
 | `systemErrorIntegration` (`NodeSystemError`)        | в Bun-SDK не было                                                                                      | ставится по умолчанию; на Bun ≥ 1.4.3 активна: вырезает `'path'`/`'dest'` из `exception.value` (ENOENT/EACCES теряют путь в заголовке), добавляет `contexts.node_system_error`                   | снята с сервера (≥ 0.15.1): заголовки и группировка как на 10.x                                                                                                |
 | `trace_id` события внутри OTel-спана (chassis ядра) | trace_id и span_id активного OTel-спана (`setupEventContextTrace` из `@sentry/opentelemetry`)          | `contexts.trace` из активного спана Sentry перекрывает прочее: событие в OTel-спане несёт trace_id браузера (`sentry-trace`) или http.server-спана; `openTelemetryIntegration()` не помогает     | интеграция `OtelEventTrace` (≥ 0.15.2, `preprocessEvent`): в спане — trace_id/span_id OTel, вне — как у Sentry; peer `@opentelemetry/api`                      |
 | текст нативной сетевой ошибки `fetch` (браузер)     | суффикс ` (host)` дописывался только к абсолютным URL (на относительном `new URL(url)` без базы падал) | `enhanceFetchErrorMessages: 'always'` дописывает хост в `error.message` и для относительных URL: «Load failed (ai.pushka.biz)» ломает проверки приложения и AI SDK (`message === 'load failed'`) | `'report-only'` (≥ 0.15.1): текст ошибки приложения нативный, хост — только в значении исключения события Sentry (у относительных URL он там теперь тоже есть) |
-| интеграция `PostgresJs` (с 11.11)                   | на Bun её не было                                                                                      | по умолчанию: подписка на канал `postgres:query` postgres ≥ 4, на каждый запрос разбор текста SQL ещё до решения «будет ли спан»                                                                 | снята, когда `tracesSampleRate` и `queueTracesSampleRate` равны 0 (≥ 0.16.0); с трейсами остаётся — замер ниже                                                 |
+| интеграция `PostgresJs` (с 11.11)                   | на Bun её не было                                                                                      | по умолчанию, пока включены спаны: подписка на канал `postgres:query` postgres ≥ 4, на каждый запрос разбор текста SQL ещё до решения «будет ли спан»                                            | не ставится (2.0.0): спанов нет, и Bun-SDK без них её не добавляет; в 0.16–1.x снималась при нулевых rate — замер ниже                                         |
 
-Что оставлено как умолчание 11 (побочных эффектов на мониторинг нет): `conversationIdIntegration`, error-интеграции фреймворков, `Nitro` (на Nitro 3 проверено смоуком 1.0: в ответах нет `Server-Timing`, `sentry-trace` и `baggage`). Трассировка Sentry в 11 — потоковые спаны по умолчанию; у проектов с `tracesSampleRate > 0` (кроме ai.pushka.biz: там 0) вместо транзакций пойдут спаны, и добавятся каналы-интеграции (postgres, ioredis и др.) — квоту сверить после бампа.
+Что оставлено как умолчание 11 (побочных эффектов на мониторинг нет): `conversationIdIntegration`, error-интеграции фреймворков, `Nitro` (на Nitro 3 проверено смоуком 1.0: в ответах нет `Server-Timing`, `sentry-trace` и `baggage`). Трассировки нет (2.0.0): ни `tracesSampleRate`, ни `tracesSampler` не передаются, спаны выключены — раздел «Версия 2.0: без трассировки и Sentry Crons».
 
 ### Загрузка карт: что делает сборка (модуль ≥ 0.15.1)
 
@@ -125,9 +153,9 @@ export default defineNuxtConfig({
   - **Ручной перезапуск:** `SENTRY_AUTH_TOKEN=… nuxt-sentry-upload <манифест>` (bin пакета; адрес Sentry и релиз берутся из манифеста). Те же коды выхода.
   - **Чем отличается от обычного режима.** (1) Ошибки видны: плагин в обычном режиме работает с `silent: true` и без обработчика, поэтому упавший `set-commits` (в Sentry нет интеграции репозитория, клон сборки неглубокий) молча обрывал finalize и deploy; загрузчик пишет ошибки в журнал и заканчивает кодом 1, но release, карты и deploy всё равно пытается довести. Исключение — сам `set-commits`: загрузчик включает ему `setCommits.shouldNotThrowOnFailure`, и его сбой не меняет код выхода, не обрывает finalize и deploy, а в журнал уходит одна строка `set-commits не прошёл…` (плагин пишет такой сбой уровнем debug, загрузчик берёт его у логгера менеджера). Коммиты релизу проставляет шаг finalize деплоя, где есть полная история git. (2) Загружается только каталог клиента: плагин в обычном режиме срабатывает и на серверное окружение Vite (`ssr`; у SPA это один модуль), здесь второй загрузки нет. (3) Нужен `@sentry/vite-plugin` ≥ 11.15.0: на более старом `upload: false` игнорируется, и сборка грузила бы карты сама. Если `.output` не должен содержать карт, а `sourcemap.client: false`, режим ничего не загрузит — как и обычный.
 
-### PostgresJs и трейсы (модуль ≥ 0.16.0)
+### PostgresJs и другие интеграции, рисующие спаны
 
-С 11.11 `PostgresJs` — интеграция Sentry по умолчанию: на Bun она подписывается на канал `postgres:query`, который публикует postgres ≥ 4, и на каждый запрос, ещё до решения «будет ли спан», разбирает текст SQL (санитайзер, имя спана, атрибуты). Замер 19.11.2026: Bun 1.4.5, Sentry 11.14.0 с опциями модуля и `tracesSampleRate: 0`, postgres 4.1.1, общий Postgres дорожек 18.7, 10 соединений, `unsafe` с параметрами (как у drizzle), прогоны чередовались по кругу, аллокации — сумма «bytes allocated this cycle» из `BUN_JSC_logGC=1`:
+С 11.11 `PostgresJs` — интеграция Sentry по умолчанию, пока включены спаны (`tracesSampleRate` или `tracesSampler` в опциях): на Bun она подписывается на канал `postgres:query`, который публикует postgres ≥ 4, и на каждый запрос, ещё до решения «будет ли спан», разбирает текст SQL (санитайзер, имя спана, атрибуты). Замер 19.11.2026: Bun 1.4.5, Sentry 11.14.0 с опциями модуля 1.x и `tracesSampleRate: 0`, postgres 4.1.1, общий Postgres дорожек 18.7, 10 соединений, `unsafe` с параметрами (как у drizzle), прогоны чередовались по кругу, аллокации — сумма «bytes allocated this cycle» из `BUN_JSC_logGC=1`:
 
 | запрос на 10 параллельных соединений | без Sentry            | Sentry без PostgresJs | Sentry с PostgresJs | PostgresJs добавляет              |
 | ------------------------------------ | --------------------- | --------------------- | ------------------- | --------------------------------- |
@@ -136,7 +164,7 @@ export default defineNuxtConfig({
 
 Внутри http.server-спана с несэмплированным корнем добавка не меньше (2 КБ SQL: +68 мкс CPU, +47 КБ), пропускная способность на 2 КБ SQL падает с ≈34 до ≈12 тыс. запросов/с. Повторный прогон (5 раундов по 100 тыс. запросов, шумный хост) даёт тот же порядок: +56 мкс на запрос с 2 КБ SQL.
 
-**Решение.** Если ни один корневой спан не может стать транзакцией — `tracesSampleRate` и `queueTracesSampleRate` равны `0` — модуль снимает `PostgresJs`: спанов нет и быть не может, а цена остаётся. На канале тогда нет подписчиков, и postgres не строит контекст запроса. Потребителям с трейсами (любой из двух rate больше 0) интеграция остаётся. Проекту, который держит Sentry «только для ошибок», нужны оба нуля: `tracesSampleRate: 0` и `queueTracesSampleRate: 0` (второй по умолчанию 0.1). Явная обёртка `instrumentPostgresJs` от этого не зависит.
+**Решение.** С 2.0.0 спанов нет вовсе: `tracesSampleRate` и `tracesSampler` в `Sentry.init` не передаются, и Bun-SDK не добавляет ни `PostgresJs`, ни остальные свои performance-интеграции (`getTracingIntegrations()`: `Redis`, `Postgres`, `Prisma`, `Mongo`, `Mysql`, клиенты LLM и др.). На канале `postgres:query` нет подписчиков, postgres не строит контекст запроса, цена нулевая; обёртка `instrumentPostgresJs` не нужна и удалена. В 0.16–1.x то же достигалось только для `PostgresJs` (модуль снимал её при `tracesSampleRate: 0` и `queueTracesSampleRate: 0`), остальные интеграции ставились: на серверной фикстуре замера 01.12.2026 — 56 интеграций у 1.1.0 против 24 у 2.0.0 (32 убраны). Что их нет, проверяют `test/unit/server-postgres-js.test.ts` и `test/unit/server-sentry-traffic.test.ts` на настоящем SDK под Bun.
 
 ### Предупреждение Sentry про инъекцию каналов на Bun (Sentry ≥ 11.12)
 
@@ -144,7 +172,7 @@ export default defineNuxtConfig({
 
 ### Корреляция trace_id событий ядра со спанами chassis (модуль ≥ 0.15.2)
 
-Ядро ведёт свои OpenTelemetry-спаны (chassis: запрос, задание pg-boss), и событие Sentry, пойманное внутри такого спана, должно нести его `trace_id` и `span_id` — по ним issue находится в хранилище трейсов. На 10.x так и было (`setupEventContextTrace` из `@sentry/opentelemetry`); на 11 `contexts.trace` берётся из активного спана самого Sentry и перекрывает всё остальное, поэтому событие в спане chassis несло trace браузера (входящий `sentry-trace`) или http.server-спана, а `Sentry.openTelemetryIntegration()` ничего не меняет. Интеграция `OtelEventTrace` (`runtime/utils/otel-event-trace.ts`, входит в `buildServerIntegrations`) на `preprocessEvent` — до того, как scope положит свой спан — ставит событию `trace_id` и `span_id` активного OTel-спана. Вне спана, при невалидном контексте и у транзакций событие не трогается: `trace_id` остаётся как у Sentry (браузера при `sentry-trace`, иначе http.server-спана), как на 10.x. `@opentelemetry/api` — peer (`^1.9.0`), и копия должна быть одна, та же, что у ядра: из реестра API читает только та копия, чей minor не новее minor копии, которая ставит менеджер контекста, — иначе событие молча остаётся на trace Sentry. Сценарии «в спане / вне спана × с `sentry-trace` / без» — `test/unit/server-otel-event-trace.test.ts` (настоящие Sentry, `Bun.serve` и OpenTelemetry в отдельном процессе).
+Ядро ведёт свои OpenTelemetry-спаны (chassis: запрос, задание pg-boss), и событие Sentry, пойманное внутри такого спана, должно нести его `trace_id` и `span_id` — по ним issue находится в хранилище трейсов. На 10.x так и было (`setupEventContextTrace` из `@sentry/opentelemetry`); на 11 `contexts.trace` берётся из активного спана самого Sentry и перекрывает всё остальное, поэтому событие в спане chassis несло trace браузера (входящий `sentry-trace`) или http.server-спана, а `Sentry.openTelemetryIntegration()` ничего не меняет. Интеграция `OtelEventTrace` (`runtime/utils/otel-event-trace.ts`, входит в `buildServerIntegrations`) на `preprocessEvent` — до того, как scope положит свой спан — ставит событию `trace_id` и `span_id` активного OTel-спана. Вне спана, при невалидном контексте и у транзакций событие не трогается: `trace_id` остаётся как у Sentry — у запроса с `sentry-trace` браузера, иначе новый на запрос (с 2.0.0 Sentry модуля не создаёт http.server-спан, `span_id` такого события случайный). `@opentelemetry/api` — peer (`^1.9.0`), и копия должна быть одна, та же, что у ядра: из реестра API читает только та копия, чей minor не новее minor копии, которая ставит менеджер контекста, — иначе событие молча остаётся на trace Sentry. Сценарии «в спане / вне спана × с `sentry-trace` / без» — `test/unit/server-otel-event-trace.test.ts` (настоящие Sentry, `Bun.serve` и OpenTelemetry в отдельном процессе).
 
 ## Server-side utilities (auto-imported)
 
@@ -166,7 +194,7 @@ log.error('upstream failed', err) // → issue (level=error): captureException(e
 
 ```ts
 export default defineSentryTask({
-  meta: { name: 'amo-sync', description: 'Sync Amo entities', cron: '*/5 * * * *' },
+  meta: { name: 'amo-sync', description: 'Sync Amo entities' },
   async run({ logger }) {
     logger.info('sync start')
     return { synced: 5 }
@@ -174,36 +202,19 @@ export default defineSentryTask({
 })
 ```
 
-Получает `logger` с тегом `task:<name>`, оборачивает в `Sentry.startNewTrace + startSpan(op:'task') + withMonitor` (если есть `cron`). Catch внутри — error не пробрасывается, возвращается `{ result: 'error', message }`.
-
-### `withCronMonitor(slug, schedule, fn, opts?)`
-
-Низкоуровневый wrapper для случаев вне Nitro task'а. `defineSentryTask` использует его внутри.
-
-### `instrumentPostgresJs(sql)`
-
-(существует с v0.2) — оборачивает postgres-js клиент для Sentry DB spans на Bun. С Sentry ≥ 11.11 интеграция `PostgresJs` включена по умолчанию и подписывается на канал `postgres:query` (postgres ≥ 4); вместе с обёрткой двойного спана нет (интеграция пропускает запросы под спаном обёртки). Когда трейсов нет вовсе (оба rate = 0), интеграцию снимает сам модуль, а обёртка так же разбирает текст каждого запроса — в таком проекте она не нужна (см. «PostgresJs и трейсы»).
+Обёртка над Nitro `defineTask`: даёт `run` логгер с тегом `task:<name>`. Catch внутри — error не пробрасывается: `logger.error` заводит issue (тег `source: task:<name>`), задача возвращает `{ result: 'error', message }`; при успехе — `{ result: 'success', ...данные }`. Спанов, trace'ов и Sentry Crons нет (до 2.0.0 были `startNewTrace`, `startSpan` и `withMonitor` по `meta.cron`).
 
 ## Sub-path exports (явный import)
 
 ```ts
-// Bull queue tracing (opt-in: peer-dep bull)
-import { instrumentQueueProducer, withSentryConsumer } from '@mttzzz/nuxt-sentry/queue'
+// Bull: упавшая задача очереди → Sentry (opt-in: peer-dep bull)
+import { withSentryConsumer } from '@mttzzz/nuxt-sentry/queue'
 
 // Client logger (app/, не auto-import)
 import { createLogger } from '@mttzzz/nuxt-sentry/logger/client'
 ```
 
-## Серверный tracesSampler
-
-Sentry зовёт `tracesSampler` только для корневых спанов (без локального и удалённого родителя), дочерние наследуют решение корня. Правила (`runtime/utils/traces-sampler.ts`), первое сработавшее побеждает:
-
-1. Корень с `sentry.op` = `db` / `db.*` / `cache` / `cache.*` → `0`. Подписчик Sentry на TracingChannel `ioredis:command` (ioredis ≥ 5.11, в том числе вложенный в bull) не требует родительского спана: каждая Redis-команда вне запроса — опрос bull (`BRPOPLPUSH`/`EVALSHA` раз в 5 с на очередь), stream-консьюмеры (`XREADGROUP`) — становилась транзакцией из одного спана (ai.pushka.biz: ≈720k из ~800k транзакций в сутки). DB/cache-спаны внутри настоящего запроса или джобы не затронуты — они дочерние.
-2. Имя `queue.publish/…` / `queue.process/…` → `queueTracesSampleRate`.
-3. Путь из `ignoredRoutes` → `0`. Это **префиксы** пути (`startsWith`, не граница сегмента: `/api/ws` гасит и `/api/ws/x`, и `/api/wsx`; точное совпадение списком не выразить). Сверка — по `url.path` http.server-спана, без него — по имени спана без ведущего HTTP-метода (`POST /api/x` → `/api/x`). До 0.9.1 сверялось имя целиком (`GET /api/ws`), и ни один маршрут из `ignoredRoutes` не совпадал никогда (ai.pushka.biz: `GET /api/ws` — 4 390, `POST /api/sentry-tunnel` — 1 460 транзакций в сутки).
-4. Остальное → `tracesSampleRate`.
-
-После обновления до 0.9.1 число серверных транзакций заметно падает — это отрезан шум, а не потеря запросов.
+`withSentryConsumer(queueName, job, fn)` — обёртка обработчика задачи Bull: ошибка `fn` уходит в Sentry (`captureException`) и пробрасывается дальше, повторы остаются за Bull. Без спанов только само событие говорит, какая очередь и какая задача упали, поэтому оно несёт тег `queue.name` (имя очереди) и контекст `job`: `id`, `name` (имя именованного обработчика Bull) и `attemptsMade` (сколько попыток уже сделано). Данные задачи (`job.data`) в событие не попадают: категория `queues` в `dataCollection` выключена. Спанов `queue.publish` / `queue.process`, продолжения trace и полей `_sentryTrace` / `_sentryBaggage` / `_sentryPublishedAt` в данных задачи нет (до 2.0.0 были).
 
 ## Логгер: что уходит в Sentry (модуль ≥ 0.17.0)
 
@@ -236,7 +247,6 @@ Sentry зовёт `tracesSampler` только для корневых спан�
 sentry: {
   dsn: '...',
   project: '...',
-  cachePrefix: '...',
 
   // Path к модулю с default export — функция (error) → boolean
   // false → событие НЕ шлётся в Sentry (после default 4xx-skip)
@@ -381,7 +391,7 @@ sentry: {
 }
 ```
 
-Серверный Sentry (`instrument.server`, nitro error hook, `tracesSampler`, tunnel) опция не трогает: ошибки сервера на тех же страницах приходят как обычно. Страницы, которых нет в списке, работают под полным клиентским Sentry.
+Серверный Sentry (`instrument.server`, nitro error hook, tunnel) опция не трогает: ошибки сервера на тех же страницах приходят как обычно. Страницы, которых нет в списке, работают под полным клиентским Sentry.
 
 ### Синтаксис паттернов
 
@@ -411,7 +421,7 @@ sentry: {
 
 На документе с совпавшим путём:
 
-- клиентский плагин возвращается раньше всего остального: нет `Sentry.init` (а с ним ни исключений, ни console-issue, ни трассировок, ни Session Replay), не создаётся фильтр guard'а, не подписывается слушатель `app:chunk-reload-blocked`, нет хуков `app:error` / `vue:error`;
+- клиентский плагин возвращается раньше всего остального: нет `Sentry.init` (а с ним ни исключений, ни console-issue, ни Session Replay), не создаётся фильтр guard'а, не подписывается слушатель `app:chunk-reload-blocked`, нет хуков `app:error` / `vue:error`;
 - ранний inline-beacon не подписывается ни на одно событие: не уходят ни `unsupported-browser`, ни `retry-failed`, ни watchdog `app:load-timeout`. Цена: о мёртвой загрузке такой страницы Sentry не узнает — её источник тот же beacon;
 - stale-deploy-guard от опции не зависит: его экраны и перезагрузки работают, как работали, а события он диспатчит как обычно — их на таком документе просто никто не слушает.
 
