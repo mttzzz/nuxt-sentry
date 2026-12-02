@@ -1,6 +1,6 @@
 {
   "name": "@mttzzz/nuxt-sentry",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Nuxt 4.7+ module for Nitro v3 (nitro, not nitropack): shared Sentry boilerplate for error capture only, no tracing (Bun server init, client init, nitro error capture, tunnel, logger)",
   "license": "MIT",
   "repository": "github:mttzzz/nuxt-sentry",

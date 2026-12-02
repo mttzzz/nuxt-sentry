@@ -128,6 +128,65 @@ export const BOOT_EVENT: ExpectedReport = {
   },
 }
 
+/*
+ * Остановленная загрузка (KP-MODMB-COM-1N, guard ≥ 1.1.0): все ресурсы пришли и документ дочитан, а DOMContentLoaded
+ * не наступил — страницу остановили (window.stop, «Стоп»), entry не исполнился, ошибок нет. По стадии это тот же boot,
+ * что у зависшего старта; от него отличает только domContentLoaded.
+ */
+export const STOPPED_DETAIL: LoadTimeoutDetail = {
+  reason: 'load-timeout',
+  timeoutMs: 30_000,
+  visibleMs: 30_001,
+  hiddenMs: 0,
+  elapsedMs: 30_001,
+  url: PAGE_URL,
+  stage: 'boot',
+  readyState: 'complete',
+  online: true,
+  pending: [],
+  pendingCount: 0,
+  criticalCount: 9,
+  vueMounted: false,
+  domContentLoaded: false,
+  errors: [],
+}
+
+export const STOPPED_EVENT: ExpectedReport = {
+  message: 'Приложение не загрузилось за 30 с: сбой при старте',
+  level: 'error',
+  fingerprint: ['app-load-timeout', 'boot'],
+  tags: {
+    'load.timeoutMs': '30000',
+    'load.visibleMs': '30001',
+    'load.hiddenMs': '0',
+    'load.elapsedMs': '30001',
+    'load.stage': 'boot',
+    'load.readyState': 'complete',
+    'load.online': 'true',
+    'load.vueMounted': 'false',
+    'load.domContentLoaded': 'false',
+    'load.pendingCount': '0',
+  },
+  contexts: {
+    load: {
+      timeoutMs: 30_000,
+      visibleMs: 30_001,
+      hiddenMs: 0,
+      elapsedMs: 30_001,
+      url: PAGE_URL,
+      stage: 'boot',
+      readyState: 'complete',
+      online: true,
+      vueMounted: false,
+      domContentLoaded: false,
+      pendingCount: 0,
+      criticalCount: 9,
+      pending: [],
+      errors: [],
+    },
+  },
+}
+
 /* Detail guard 0.7.0: без стадии и диагностики; url — адрес страницы. */
 export const LEGACY_DETAIL: LoadTimeoutDetail = {
   reason: 'load-timeout',

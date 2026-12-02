@@ -224,6 +224,7 @@ function scriptSource(configLiteral, disabledRoutesGate) {
     }
     flag(e, 'online', d.online);
     flag(e, 'vueMounted', d.vueMounted);
+    flag(e, 'domContentLoaded', d.domContentLoaded);
     put(e, 'pendingCount', d.pendingCount, true);
     put(e, 'criticalCount', d.criticalCount, false);
     if (p) {

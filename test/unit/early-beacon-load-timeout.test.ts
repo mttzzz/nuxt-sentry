@@ -14,7 +14,10 @@ import {
   LEGACY_EVENT,
   NETWORK_DETAIL,
   NETWORK_EVENT,
+  STOPPED_DETAIL,
+  STOPPED_EVENT,
   detailWith,
+  type ExpectedReport,
 } from './helpers/load-timeout-details'
 
 const DETAIL: LoadTimeoutDetail = {
@@ -231,6 +234,32 @@ describe('ранний beacon: watchdog со стадиями (guard ≥ 0.8.0)'
   })
 })
 
+describe('ранний beacon: остановленная загрузка отличима от зависшего старта (guard ≥ 1.1.0)', () => {
+  it('остановленная загрузка (readyState complete, domContentLoaded false): тег и контекст, остальное как у boot', () => {
+    expect(sentReport(STOPPED_DETAIL)).toEqual(STOPPED_EVENT)
+  })
+
+  it('guard ≤ 1.0.0 (поля нет вовсе): в событии нет ни тега load.domContentLoaded, ни ключа контекста', () => {
+    expect(JSON.stringify(sentReport(BOOT_DETAIL))).not.toContain('domContentLoaded')
+  })
+
+  describe.each<[string, LoadTimeoutDetail, ExpectedReport]>([
+    ['network', NETWORK_DETAIL, NETWORK_EVENT],
+    ['boot', BOOT_DETAIL, BOOT_EVENT],
+  ])('стадия %s', (_stage, detail, report) => {
+    it.each([
+      [true, 'true'],
+      [false, 'false'],
+    ])('domContentLoaded %s: тег и контекст, заголовок и fingerprint прежние', (value, tag) => {
+      expect(sentReport(detailWith(detail, { domContentLoaded: value }))).toEqual({
+        ...report,
+        tags: { ...report.tags, 'load.domContentLoaded': tag },
+        contexts: { load: { ...report.contexts.load, domContentLoaded: value } },
+      })
+    })
+  })
+})
+
 describe('ранний beacon: watchdog совпадает с SDK-мапингом на тех же данных', () => {
   it.each<[string, unknown]>([
     ['network: полный detail', NETWORK_DETAIL],
@@ -270,6 +299,7 @@ describe('ранний beacon: watchdog совпадает с SDK-мапинго
         readyState: false,
         online: 'yes',
         vueMounted: 'no',
+        domContentLoaded: 'no',
         pending: 'x',
         pendingCount: Number.POSITIVE_INFINITY,
         criticalCount: [],
@@ -296,6 +326,12 @@ describe('ранний beacon: watchdog совпадает с SDK-мапинго
     ['pending и errors: не массивы', detailWith(BOOT_DETAIL, { pending: { length: 1, 0: ENTRY_CSS }, errors: null })],
     ['pending и errors: пустые', detailWith(NETWORK_DETAIL, { pending: [], errors: [] })],
     ['online false, vueMounted true', detailWith(BOOT_DETAIL, { online: false, vueMounted: true })],
+    ['boot: остановленная загрузка (domContentLoaded false)', STOPPED_DETAIL],
+    ['boot: domContentLoaded true', detailWith(BOOT_DETAIL, { domContentLoaded: true })],
+    ['network: domContentLoaded false', detailWith(NETWORK_DETAIL, { domContentLoaded: false })],
+    ['domContentLoaded: строка вместо boolean', detailWith(BOOT_DETAIL, { domContentLoaded: 'false' })],
+    ['domContentLoaded: ноль вместо boolean', detailWith(BOOT_DETAIL, { domContentLoaded: 0 })],
+    ['domContentLoaded: null', detailWith(BOOT_DETAIL, { domContentLoaded: null })],
     [
       'дробные, нулевые и отрицательные числа',
       detailWith(NETWORK_DETAIL, { visibleMs: 12.5, hiddenMs: -1, pendingCount: 0 }),

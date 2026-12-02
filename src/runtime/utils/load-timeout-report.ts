@@ -19,8 +19,9 @@ import { clip } from './clip'
  *   - stage — где застряла загрузка: 'network' (не пришли критичные ресурсы или сам документ ещё стримится) или
  *     'boot' (всё пришло, а приложение не стартовало); host — только у network: хост первого зависшего ресурса
  *     (если ждать нечего, а документ ещё стримится — host самой страницы);
- *   - readyState, online, vueMounted — состояние документа в момент отчёта (vueMounted: Vue смонтирован, а
- *     плагин guard'а о монтировании не сообщил);
+ *   - readyState, online, vueMounted, domContentLoaded — состояние документа в момент отчёта (vueMounted: Vue
+ *     смонтирован, а плагин guard'а о монтировании не сообщил; domContentLoaded, guard ≥ 1.1.0: наступил ли у
+ *     документа DOMContentLoaded к моменту отчёта);
  *   - pending (до 5 записей `host + pathname`), pendingCount, criticalCount — критичные ресурсы документа
  *     (stylesheet, modulepreload, script[src]) и сколько из них так и не появилось в Resource Timing;
  *   - errors (до 3) — первые runtime-ошибки до монтирования: `{ message, source? }`.
@@ -35,6 +36,14 @@ import { clip } from './clip'
  * Группировка. Отдельная issue на стадию, а у network — ещё и на хост первого зависшего ресурса: «не пришёл
  * CSS со шрифтами» и «не пришёл entry с CDN» — разные причины с разными владельцами. Без валидной стадии
  * (guard 0.7.0) — прежняя одна issue с заголовком без уточнения.
+ *
+ * Остановленная загрузка и зависший старт. Стадия 'boot' («всё пришло, приложение не стартовало») бывает и тогда,
+ * когда загрузку страницы остановили (window.stop, кнопка «Стоп» браузера) после получения ресурсов: readyState
+ * 'complete', pending пуст, а DOMContentLoaded не наступил и entry-модуль не исполнился (KP-MODMB-COM-1N). Отличает
+ * их domContentLoaded (guard ≥ 1.1.0): false при readyState 'complete' — загрузку остановили до запуска entry,
+ * true — страница дошла до DOMContentLoaded, остановки не было. Флаг — только тег load.domContentLoaded и ключ
+ * контекста: заголовок и fingerprint не меняются, issue группируются как раньше. Guard ≤ 1.0.0 поля не шлёт — тогда
+ * нет ни тега, ни ключа.
  *
  * Семейство отдельное от `app:chunk-reload-blocked`: свой fingerprint ('app-load-timeout'), свои теги ('load.*')
  * и свой контекст ('load'). Общая с остальными отчётами только форма события.
@@ -73,8 +82,8 @@ export interface LoadTimeoutError {
 }
 
 /*
- * Поля сверх reason/timeoutMs/elapsedMs присылает guard ≥ 0.8.0 (url и kind — и 0.7.0); у старого guard их нет,
- * поэтому на стороне отчёта все необязательны.
+ * Поля сверх reason/timeoutMs/elapsedMs присылает guard ≥ 0.8.0 (url и kind — и 0.7.0; domContentLoaded — только
+ * ≥ 1.1.0); у старого guard их нет, поэтому на стороне отчёта все необязательны.
  */
 export interface LoadTimeoutDetail {
   reason: 'load-timeout'
@@ -92,6 +101,7 @@ export interface LoadTimeoutDetail {
   pendingCount?: number
   criticalCount?: number
   vueMounted?: boolean
+  domContentLoaded?: boolean
   errors?: LoadTimeoutError[]
 }
 
@@ -131,6 +141,7 @@ interface DetailFields {
   pendingCount?: unknown
   criticalCount?: unknown
   vueMounted?: unknown
+  domContentLoaded?: unknown
   errors?: unknown
 }
 
@@ -273,6 +284,7 @@ export function toLoadTimeoutEvent(detail: LoadTimeoutDetail): Event {
   }
   addFlag(tags, load, 'online', fields.online)
   addFlag(tags, load, 'vueMounted', fields.vueMounted)
+  addFlag(tags, load, 'domContentLoaded', fields.domContentLoaded)
   addNumber(tags, load, 'pendingCount', fields.pendingCount)
   addNumber(tags, load, 'criticalCount', fields.criticalCount, false)
   if (pending !== undefined) {

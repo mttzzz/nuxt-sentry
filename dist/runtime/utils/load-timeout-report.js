@@ -118,6 +118,7 @@ export function toLoadTimeoutEvent(detail) {
   }
   addFlag(tags, load, "online", fields.online);
   addFlag(tags, load, "vueMounted", fields.vueMounted);
+  addFlag(tags, load, "domContentLoaded", fields.domContentLoaded);
   addNumber(tags, load, "pendingCount", fields.pendingCount);
   addNumber(tags, load, "criticalCount", fields.criticalCount, false);
   if (pending !== void 0) {
