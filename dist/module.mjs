@@ -9,7 +9,7 @@ import { buildTunnelIngestUrl } from '../dist/runtime/utils/tunnel-ingest-url.js
 import { readdir, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 
-const version = "2.1.0";
+const version = "2.1.1";
 
 function resolveSourcePath(userPath, rootDir, srcDir) {
   let absolute;
