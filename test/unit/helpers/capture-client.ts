@@ -25,7 +25,7 @@ export function installCaptureClient(): CaptureClient {
     enabled: true,
     attachStacktrace: true,
     stackParser: Sentry.defaultStackParser,
-    beforeSend: createClientBeforeSend((event) => event),
+    beforeSend: createClientBeforeSend((event) => event, new Set()),
     integrations: [Sentry.captureConsoleIntegration({ levels: ['warn', 'error'] }), consoleIntegration()],
     transport: () => ({
       send: (envelope) => {

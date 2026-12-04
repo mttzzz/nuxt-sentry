@@ -1,12 +1,12 @@
 import * as Sentry from '@sentry/vue'
 
-import { defineNuxtPlugin, useRuntimeConfig } from '#app'
+import { defineNuxtPlugin, useRouter, useRuntimeConfig } from '#app'
 // @ts-expect-error virtual module emitted by module.ts via addTemplate + alias
 import { additionalIgnorePatterns, disabledRoutes } from '#nuxt-sentry/config'
 // @ts-expect-error virtual module: реэкспорт utils/session-replay либо no-op при `sentry.replay: false`
 import { loadSessionReplay } from '#nuxt-sentry/replay'
 
-import { createClientBeforeSend } from './utils/before-send'
+import { createClientBeforeSend, withoutSearchOrHash } from './utils/before-send'
 import { listenChunkReloadBlocked } from './utils/chunk-reload-report'
 import { buildClientSentryOptions } from './utils/client-init-options'
 import { buildIgnoreErrors } from './utils/ignore-errors'
@@ -28,7 +28,8 @@ import { shouldEnableClientSentry } from './utils/sentry-enabled'
  * дрейфе ломает replay молча.
  *
  * `beforeSend` композитный: isNoiseEvent дропает extension/anonymous-recursion шум и инжект
- * браузера — стек на URL документа или на скрипте без URL, событие без кадров — по точной
+ * браузера — стек на URL документа (текущем или прежнем: переход SPA меняет адрес документа, а кадры
+ * инжекта остаются на адресе, где скрипт исполнился) или на скрипте без URL, событие без кадров — по точной
  * сигнатуре инжекта (под catch-all message-based ignoreErrors его не ловит), normalizeConsoleEvent даёт
  * console-событиям читаемый заголовок и culprit вызывающего, normalizeMessageEvent — прямым
  * captureMessage заголовок из текста сообщения, затем stale-deploy-guard
@@ -59,6 +60,17 @@ export default defineNuxtPlugin(async (nuxtApp) => {
     return
   }
 
+  /*
+   * Адреса, которые носил документ (без query/hash), — для фильтра инжекта браузера (before-send.ts, isNoiseFrame):
+   * WebKit приписывает кадры инжектированного скрипта адресу документа на момент исполнения скрипта, а переход SPA
+   * этот адрес меняет. Первый — адрес на старте плагина (первая навигация роутера идёт позже, в `app:created`),
+   * дальше — адрес после каждого перехода роутера. Набор растёт на число разных путей, открытых в этом документе.
+   */
+  const documentUrls = new Set([withoutSearchOrHash(globalThis.location.href)])
+  useRouter().afterEach(() => {
+    documentUrls.add(withoutSearchOrHash(globalThis.location.href))
+  })
+
   // Динамический импорт чтобы peer (stale-deploy-guard) не превращался в hard-dep на этапе compile.
   const { createSentryStaleChunkFilter } = await import('@mttzzz/nuxt-stale-deploy-guard/sentry')
 
@@ -87,7 +99,7 @@ export default defineNuxtPlugin(async (nuxtApp) => {
       replaysSessionSampleRate: config.replaysSessionSampleRate,
       replaysOnErrorSampleRate: config.replaysOnErrorSampleRate ?? 1,
       ignoreErrors: buildIgnoreErrors(extraIgnore),
-      beforeSend: createClientBeforeSend(staleChunkFilter),
+      beforeSend: createClientBeforeSend(staleChunkFilter, documentUrls),
     }),
   )
 

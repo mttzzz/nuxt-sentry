@@ -2,18 +2,27 @@ import { isChunkReloadBlockedEvent } from "./chunk-reload-report.js";
 import { isUnhandledHandlerError } from "./handler-error.js";
 const EXTENSION_PROTOCOL = /^(?:chrome|moz|safari(?:-web)?)-extension:\/\//u;
 const URL_SEARCH_OR_HASH = /[?#].*$/su;
-function isNoiseFrame(filename, documentUrl) {
-  return filename === void 0 || filename === "" || filename === "<anonymous>" || filename === "undefined" || filename === "[native code]" || EXTENSION_PROTOCOL.test(filename) || documentUrl !== void 0 && filename.replace(URL_SEARCH_OR_HASH, "") === documentUrl;
+export function withoutSearchOrHash(url) {
+  return url.replace(URL_SEARCH_OR_HASH, "");
+}
+const NO_DOCUMENT_URLS = /* @__PURE__ */ new Set();
+function isNoiseFrame(filename, currentUrl, documentUrls) {
+  if (filename === void 0 || filename === "" || filename === "<anonymous>" || filename === "undefined" || filename === "[native code]" || EXTENSION_PROTOCOL.test(filename)) {
+    return true;
+  }
+  const url = withoutSearchOrHash(filename);
+  return url === currentUrl || documentUrls.has(url);
 }
 const STACKLESS_INJECTED_ERRORS = { "Error: La": true };
-export function isNoiseEvent(event) {
+export function isNoiseEvent(event, documentUrls = NO_DOCUMENT_URLS) {
   const values = event.exception?.values ?? [];
   const frames = values.flatMap((value) => value.stacktrace?.frames ?? []);
   if (frames.length === 0) {
     return values.length > 0 && values.every((value) => STACKLESS_INJECTED_ERRORS[`${value.type}: ${value.value}`] === true);
   }
-  const documentUrl = event.request?.url?.replace(URL_SEARCH_OR_HASH, "");
-  return frames.every((frame) => isNoiseFrame(frame.filename, documentUrl));
+  const requestUrl = event.request?.url;
+  const currentUrl = requestUrl === void 0 ? void 0 : withoutSearchOrHash(requestUrl);
+  return frames.every((frame) => isNoiseFrame(frame.filename, currentUrl, documentUrls));
 }
 const CONSOLE_MECHANISM = "auto.core.capture_console";
 function isConsoleEvent(event) {
@@ -85,9 +94,9 @@ export function normalizeMessageEvent(event) {
   delete event.exception;
   return event;
 }
-export function createClientBeforeSend(staleChunkFilter) {
+export function createClientBeforeSend(staleChunkFilter, documentUrls) {
   return (event) => {
-    if (isNoiseEvent(event)) {
+    if (isNoiseEvent(event, documentUrls)) {
       return null;
     }
     const normalized = normalizeMessageEvent(normalizeConsoleEvent(event));

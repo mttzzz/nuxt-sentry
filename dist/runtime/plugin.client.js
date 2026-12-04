@@ -1,8 +1,8 @@
 import * as Sentry from "@sentry/vue";
-import { defineNuxtPlugin, useRuntimeConfig } from "#app";
+import { defineNuxtPlugin, useRouter, useRuntimeConfig } from "#app";
 import { additionalIgnorePatterns, disabledRoutes } from "#nuxt-sentry/config";
 import { loadSessionReplay } from "#nuxt-sentry/replay";
-import { createClientBeforeSend } from "./utils/before-send.js";
+import { createClientBeforeSend, withoutSearchOrHash } from "./utils/before-send.js";
 import { listenChunkReloadBlocked } from "./utils/chunk-reload-report.js";
 import { buildClientSentryOptions } from "./utils/client-init-options.js";
 import { buildIgnoreErrors } from "./utils/ignore-errors.js";
@@ -12,6 +12,10 @@ export default defineNuxtPlugin(async (nuxtApp) => {
   if (createRouteMatcher(disabledRoutes)(globalThis.location.pathname)) {
     return;
   }
+  const documentUrls = /* @__PURE__ */ new Set([withoutSearchOrHash(globalThis.location.href)]);
+  useRouter().afterEach(() => {
+    documentUrls.add(withoutSearchOrHash(globalThis.location.href));
+  });
   const { createSentryStaleChunkFilter } = await import("@mttzzz/nuxt-stale-deploy-guard/sentry");
   const config = useRuntimeConfig().public.sentry;
   const extraIgnore = additionalIgnorePatterns;
@@ -32,7 +36,7 @@ export default defineNuxtPlugin(async (nuxtApp) => {
       replaysSessionSampleRate: config.replaysSessionSampleRate,
       replaysOnErrorSampleRate: config.replaysOnErrorSampleRate ?? 1,
       ignoreErrors: buildIgnoreErrors(extraIgnore),
-      beforeSend: createClientBeforeSend(staleChunkFilter)
+      beforeSend: createClientBeforeSend(staleChunkFilter, documentUrls)
     })
   );
   void loadSessionReplay();

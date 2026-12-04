@@ -26,7 +26,7 @@ export function createPipeline(options: { consoleBreadcrumb?: string } = {}): Pi
     dsn: 'https://key@o0.ingest.sentry.io/1',
     integrations: [eventFiltersIntegration()],
     ignoreErrors: buildIgnoreErrors(),
-    beforeSend: createClientBeforeSend(createSentryStaleChunkFilter()),
+    beforeSend: createClientBeforeSend(createSentryStaleChunkFilter(), new Set()),
     stackParser: () => [],
     transport: () =>
       createTransport({ recordDroppedEvent: () => {} }, (request) => {

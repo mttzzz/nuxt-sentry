@@ -127,6 +127,32 @@ describe('isNoiseEvent', () => {
     expect(isNoiseEvent(event)).toBe(false)
   })
 
+  /* Прод ai.pushka.biz AI-PUSHKA-BIZ-A4 (Chrome iOS 158): скрипт перевода исполнился, пока документ был на
+   * /threads/<id>; SPA ушла на /media-generator, и `Error: Na` пришла с кадрами на прежнем адресе документа. */
+  it('дропает стек на прежнем адресе документа и пропускает адрес, которого документ не носил', () => {
+    const thread = 'https://ai.pushka.biz/threads/a3tv36u6sr1i0otitunpmxd7'
+    const event = {
+      request: { url: 'https://ai.pushka.biz/media-generator' },
+      exception: {
+        values: [
+          {
+            type: 'Error',
+            value: 'Na',
+            stacktrace: {
+              frames: [
+                { filename: thread, lineno: 203, colno: 338 },
+                { function: 'Di', filename: thread, lineno: 202, colno: 221 },
+                { filename: thread, lineno: 518, colno: 420 },
+              ],
+            },
+          },
+        ],
+      },
+    }
+    expect(isNoiseEvent(event, new Set([thread, 'https://ai.pushka.biz/']))).toBe(true)
+    expect(isNoiseEvent(event, new Set(['https://ai.pushka.biz/']))).toBe(false)
+  })
+
   /* Прод ai.pushka.biz, Chrome iOS 147 (CriOS/147.0.7727.99): тот же инжект, что в 6D, но источник
    * его скрипта — строка 'undefined', и такие строки стека парсер SDK отбрасывает. AI-PUSHKA-BIZ-7P:
    * у onerror остаётся синтетический кадр из аргументов window.onerror (позиции 194:70 / 201:363 /

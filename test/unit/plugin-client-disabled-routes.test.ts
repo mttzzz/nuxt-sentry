@@ -1,3 +1,4 @@
+import type { Event } from '@sentry/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const SENTRY_CONFIG = {
@@ -22,13 +23,18 @@ type Hook = (payload: unknown) => void
 async function runPlugin(options: { disabledRoutes: string[]; pathname: string }) {
   vi.resetModules()
   const spies = {
-    init: vi.fn(),
+    init: vi.fn<(options: { beforeSend: <T extends Event>(event: T) => T | null }) => void>(),
     captureEvent: vi.fn(),
     addBreadcrumb: vi.fn(),
     captureException: vi.fn(),
     loadSessionReplay: vi.fn(() => Promise.resolve()),
-    createStaleChunkFilter: vi.fn(() => () => null),
+    createStaleChunkFilter: vi.fn(
+      () =>
+        <T>(event: T) =>
+          event,
+    ),
     addEventListener: vi.fn<(type: string, listener: (event: { detail: unknown }) => void) => void>(),
+    routerAfterEach: vi.fn<(guard: () => void) => void>(),
   }
   const hooks = new Map<string, Hook>()
   const nuxtApp = {
@@ -37,7 +43,20 @@ async function runPlugin(options: { disabledRoutes: string[]; pathname: string }
       hooks.set(name, handler)
     }),
   }
-  const location = { hostname: 'kp.modmb.com', pathname: options.pathname }
+  const location = {
+    hostname: 'kp.modmb.com',
+    pathname: options.pathname,
+    href: `https://kp.modmb.com${options.pathname}`,
+  }
+  /* Переход роутера: адрес документа уже сменился, роутер зовёт свои afterEach-хуки. */
+  function navigate(path: string) {
+    const url = new URL(path, location.href)
+    location.href = url.href
+    location.pathname = url.pathname
+    for (const [guard] of spies.routerAfterEach.mock.calls) {
+      guard()
+    }
+  }
 
   vi.stubGlobal('location', location)
   vi.stubGlobal('addEventListener', spies.addEventListener)
@@ -56,6 +75,7 @@ async function runPlugin(options: { disabledRoutes: string[]; pathname: string }
   }))
   vi.doMock('#app', () => ({
     defineNuxtPlugin: (plugin: unknown) => plugin,
+    useRouter: () => ({ afterEach: spies.routerAfterEach }),
     useRuntimeConfig: () => ({ public: { sentry: SENTRY_CONFIG } }),
   }))
   vi.doMock('#nuxt-sentry/config', () => ({
@@ -71,7 +91,7 @@ async function runPlugin(options: { disabledRoutes: string[]; pathname: string }
   const { default: plugin } = await import('../../src/runtime/plugin.client')
   await (plugin as unknown as (app: typeof nuxtApp) => Promise<void>)(nuxtApp)
 
-  return { spies, hooks, nuxtApp, location }
+  return { spies, hooks, nuxtApp, location, navigate }
 }
 
 afterEach(() => {
@@ -91,6 +111,7 @@ describe('клиентский плагин: документ на отключ�
       expect(spies.loadSessionReplay).not.toHaveBeenCalled()
       expect(spies.addEventListener).not.toHaveBeenCalled()
       expect(nuxtApp.hook).not.toHaveBeenCalled()
+      expect(spies.routerAfterEach).not.toHaveBeenCalled()
       expect(Error.stackTraceLimit).toBe(STACK_LIMIT_BEFORE)
     },
   )
@@ -184,4 +205,30 @@ describe('клиентский плагин: отчёты guard о сбое ча
       expect(spies.addBreadcrumb).not.toHaveBeenCalled()
     },
   )
+})
+
+/* AI-PUSHKA-BIZ-A4: документ открыт на /threads/<id>, после входа SPA ушла на /media-generator, а ошибка инжекта
+ * пришла с кадрами на адресе, который документ носил раньше. */
+function injectedError(frameUrl: string): Event {
+  return {
+    request: { url: 'https://kp.modmb.com/media-generator' },
+    exception: {
+      values: [
+        { type: 'Error', value: 'Na', stacktrace: { frames: [{ filename: frameUrl, lineno: 518, colno: 420 }] } },
+      ],
+    },
+  }
+}
+
+describe('клиентский плагин: инжект браузера на прежнем адресе документа', () => {
+  it('кадры на стартовом и промежуточном адресе — шум; на адресе, которого документ не носил, — событие уходит', async () => {
+    const { spies, navigate } = await runPlugin({ disabledRoutes: [], pathname: '/threads/a3tv36u6sr1i0otitunpmxd7' })
+    navigate('/auth/signin?redirect=%2Fthreads')
+    navigate('/media-generator')
+    const beforeSend = spies.init.mock.calls[0]?.[0].beforeSend
+
+    expect(beforeSend?.(injectedError('https://kp.modmb.com/threads/a3tv36u6sr1i0otitunpmxd7'))).toBeNull()
+    expect(beforeSend?.(injectedError('https://kp.modmb.com/auth/signin'))).toBeNull()
+    expect(beforeSend?.(injectedError('https://kp.modmb.com/clients/abc'))).not.toBeNull()
+  })
 })
